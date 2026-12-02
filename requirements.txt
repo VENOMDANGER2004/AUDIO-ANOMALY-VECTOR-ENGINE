@@ -1,0 +1,26 @@
+# Audio Anomaly Vector Engine – YouTube Audio Ingestion and Semantic Search Pipeline
+# Install with: pip install -r requirements.txt
+#
+# Also needed outside Python:
+#   - Docker and Docker Compose (PostgreSQL + pgvector, Redis)
+#   - FFmpeg (audio extraction for yt-dlp and Whisper)
+
+# --- API ---
+fastapi
+uvicorn
+pydantic
+python-dotenv
+
+# --- Task queue ---
+celery[redis]
+
+# --- Database ---
+asyncpg
+psycopg2-binary
+
+# --- Ingestion and AI models ---
+yt-dlp
+openai-whisper
+sentence-transformers
+langchain-text-splitters
+groq
