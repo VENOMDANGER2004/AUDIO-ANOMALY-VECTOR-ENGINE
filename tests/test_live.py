@@ -90,7 +90,8 @@ def test_bad_input(client, body, code):
 def test_website_is_served_and_hides_no_api_route(client):
     page = client.get("/")
     assert page.status_code == 200 and "<title>Audio anomaly engine</title>" in page.text
-    for path in ("/app.js", "/scene.js", "/data.js", "/style.css", "/audio/hi.mp3", "/docs", "/videos", "/health"):
+    for path in ("/app.js", "/scene.js", "/data.js", "/style.css", "/phone/app.js", "/phone/scene.js",
+                 "/phone/style.css", "/audio/hi.mp3", "/docs", "/videos", "/health"):
         assert client.get(path).status_code == 200, path
     assert client.get("/../main.py").status_code == 404 and client.get("/%2e%2e/.env").status_code == 404
 

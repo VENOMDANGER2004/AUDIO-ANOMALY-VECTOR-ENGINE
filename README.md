@@ -228,7 +228,9 @@ From version 1: it kept no timestamps, so old videos must be indexed again. The 
 
 ## The website
 
-`web/` is plain HTML, CSS and JavaScript without a build step, served by the app itself. Opened anywhere else, it replays recorded
+`web/` is plain HTML, CSS and JavaScript without a build step, served by the app itself. There are two designs: PCs get the files in
+`web/`, phones and tablets the ones in `web/phone/`. Both share the text, the stories and the sounds. Add `#pc` or `#phone` to the address
+to see either one on any device. Opened anywhere else, it replays recorded
 output of the engine (`web/data.js`) instead. Three.js, GSAP and Lenis load from a CDN; without them the page still works.
 
 The story voices are Kokoro (Apache 2.0). The odd sounds are CC0 recordings from Freesound, by way of ESC-50: a dog by Jace, a
