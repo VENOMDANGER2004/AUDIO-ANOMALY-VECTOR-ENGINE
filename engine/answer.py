@@ -65,6 +65,9 @@ def build_prompt(question: str, hits: list[Hit], events: list[dict], sounds: lis
              + "Put the number of the excerpt after every claim, like [1]. " + _reply_language(question)}]
 
 
+BRACKETS = str.maketrans("【】", "[]")                       # gpt-oss sometimes cites like 【5】
+
+
 def cited(text: str, n: int) -> list[int]:
     """Source numbers the answer really used; numbers that do not exist are dropped."""
     return sorted({i for i in map(int, re.findall(r"\[(\d{1,3})\]", text)) if 1 <= i <= n})
@@ -109,7 +112,7 @@ class Answerer:
             max_completion_tokens=2048, stream=True, **extra)
         async for part in out:
             if part.choices and (piece := part.choices[0].delta.content):
-                yield piece
+                yield piece.translate(BRACKETS)
 
     async def english_sound(self, description: str) -> str | None:
         """A sound description in English, or None if there is no model or it did not give a usable reply."""

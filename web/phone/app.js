@@ -1,4 +1,5 @@
 import { STORIES } from "../data.js";
+import { TUBE } from "../youtube.js";
 import { createScene } from "./scene.js";
 
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -194,6 +195,33 @@ $("#langs").append(...Object.keys(LANGS).map((n) => el("button", { type: "button
 const SETUP = [["Install three free programs", "Docker Desktop, Python 3.11 or newer, and FFmpeg. Start Docker Desktop before you go on.", null], ["Get the project", "Copy this into a terminal. The first time it downloads about 950 MB of models.", "git clone https://github.com/VENOMDANGER2004/AUDIO-ANOMALY-VECTOR-ENGINE.git\ncd AUDIO-ANOMALY-VECTOR-ENGINE\npip install -r requirements.txt\ndocker compose up -d\npython -m engine.models"], ["Start it, in two terminals", "Then open http://localhost:8000. For written answers, copy .env.example to .env and put a free Groq key in it.", "celery -A worker.celery_app worker --pool=solo\npython main.py"]];
 $("#todo").append(...SETUP.map(([t, d, code]) => { const li = el("li", {}, el("div", {}, el("b", { textContent: t }), el("p", { textContent: d }))); if (!code) li.append(el("div", { className: "row" }, ...[["Docker Desktop", "https://www.docker.com/products/docker-desktop/"], ["Python", "https://www.python.org/downloads/"], ["FFmpeg", "https://ffmpeg.org/download.html"]].map(([t, href]) => el("a", { className: "btn dark", href, target: "_blank", rel: "noopener", textContent: t })))); if (code) { const b = el("button", { type: "button", textContent: "Copy" }); b.onclick = async () => { try { await navigator.clipboard.writeText(code); b.textContent = "Copied. Paste it in your terminal."; } catch { b.textContent = "Select the text above and copy it"; } setTimeout(() => { b.textContent = "Copy"; }, 2600); }; li.append(el("div", { className: "code" }, el("pre", { textContent: code }), b)); } return li; }));
 
+/* ------------------------------------------------ YouTube videos the app has already listened to */
+let tube = null, blocked = false; const youtube = (v, t) => `https://www.youtube.com/watch?v=${v.id}${t ? `&t=${Math.floor(t)}s` : ""}`;
+const outside = (v, t) => el("a", { className: "btn", href: youtube(v, t), target: "_blank", rel: "noopener", textContent: t ? `Watch from ${clock(t)} on YouTube` : "Watch on YouTube" });
+function watch(t) {                                                                  // the player loads only after a tap; where a page may not embed it, a link does the job
+  const v = tube, box = $("#tubeScreen"); audio.pause(); if (blocked) { box.replaceChildren(el("div", { className: "poster" }, el("b", { textContent: v.title }), outside(v, t))); return; }
+  box.replaceChildren(el("iframe", { title: v.title, allow: "autoplay; encrypted-media; picture-in-picture; fullscreen", referrerPolicy: "strict-origin-when-cross-origin", allowFullscreen: true, src: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&playsinline=1&rel=0&start=${Math.floor(t || 0)}` })); box.dataset.t = t || 0;
+}
+document.addEventListener("securitypolicyviolation", (e) => { if (/frame|child|default/.test(e.effectiveDirective) && /youtube/.test(e.blockedURI) && !blocked) { blocked = true; watch(+$("#tubeScreen").dataset.t); } });
+function pickTube(v) {
+  tube = v; $$("#tubes button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.id === v.id));
+  $("#tubeScreen").replaceChildren(el("button", { type: "button", className: "poster", "aria-label": `Play ${v.title}`, onclick: () => watch(0) }, el("b", { textContent: v.title }), el("span", { textContent: `${v.by} · ${clock(v.dur)}` }), el("i", { textContent: "▶ Play" })));
+  $("#tubeChips").replaceChildren(...v.qa.map((q) => el("button", { type: "button", lang: q.l, "aria-pressed": "false", onclick: (e) => askTube(q, e.currentTarget) }, q.q, eng(q.qe), el("small", { textContent: TAG[q.l], lang: "en" }))));
+  $("#tubeAnswer").replaceChildren(el("p", { className: "hint", textContent: "Pick a question to see the answer and where it was said." }));
+}
+function askTube(q, chip) {
+  $$("#tubeChips button").forEach((b) => b.setAttribute("aria-pressed", b === chip)); const plain = (x) => x.replace(/ *(\[\d+\])+/g, "").replace(/\*+/g, "").replace(/[ \t]+\n/g, "\n").replace(/\n{2,}/g, "\n").replace(/^[-•] */gm, "• ").trim();
+  $("#tubeAnswer").replaceChildren(el("p", { className: /\n[-•]/.test(q.a) ? "a list" : "a", lang: q.l, textContent: plain(q.a) }), q.ae ? eng(plain(q.ae)) : "", q.note ? el("p", { className: "note", textContent: q.note }) : "", ...q.t.length ? [el("div", { className: "jumps" }, ...q.t.map((t) => el("button", { type: "button", onclick: () => { watch(Math.max(0, t - .5)); if (innerWidth <= 860) $("#tubeScreen").scrollIntoView({ block: "center" }); } }, `▶ ${clock(t)}`))), el("p", { className: "note", textContent: "Tap a time to hear that moment." })] : []);
+  const y = $("#tubeAnswer").getBoundingClientRect().top; if (y > innerHeight - 160) scrollBy({ top: y - innerHeight * .4, behavior: reduced ? "instant" : "smooth" });      // small screens: show that there is an answer now
+}
+$("#tubes").append(...TUBE.map((v) => el("button", { type: "button", "data-id": v.id, "aria-pressed": "false", onclick: () => pickTube(v) }, el("b", { textContent: v.short }), `${v.lang} · ${clock(v.dur)}`))); pickTube(TUBE[0]);
+$("#linkForm").onsubmit = (e) => {
+  e.preventDefault(); const url = $("#link").value.trim(), id = url.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([\w-]{11})/)?.[1], out = $("#linkOut"), known = TUBE.find((v) => v.id === id);
+  if (!id) { out.replaceChildren(el("p", { textContent: "That doesn’t look like a YouTube link. It should look like https://www.youtube.com/watch?v=…" })); $("#link").focus(); return; }
+  if (known) { out.replaceChildren(); pickTube(known); $("#tube").scrollIntoView({ block: "start" }); return; }
+  out.replaceChildren(el("p", { textContent: PHONE ? "This video is new, so the app has to listen to it first. That needs a computer: set the app up there, then paste the link again." : "This video is new, so the app has to listen to it first. If it is running on this computer, continue there:" }), PHONE ? "" : el("a", { className: "btn dark", href: `http://127.0.0.1:8000/#add=${encodeURIComponent(`https://www.youtube.com/watch?v=${id}`)}`, textContent: "Open it in my app" }));
+};
+
 /* ------------------------------------------------ your own video: only when the app itself serves this page */
 async function api(path, body) { const r = await fetch(path, body instanceof FormData ? { method: "POST", body } : body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}); const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : r.status === 422 ? "That input doesn’t look right. Check it and try again." : `The app answered with error ${r.status}.`); return d; }
 let mode = "ask"; const PH = { ask: "What is this video about?", find: "Words or an idea, such as: why he left college", sound: "A sound, such as: people laughing" };
@@ -221,6 +249,7 @@ async function ask(e) {
 }
 fetch("health").then((r) => r.json()).then(async (h) => {
   if (h.status !== "operational") return; $("#ownOff").hidden = true; $("#ownOn").hidden = false; $("#ownNote").textContent = "Connected to the app on this computer. Your audio stays here. Only questions and the passages that match go to the AI service you set up."; await library();
+  const add = location.hash.match(/^#add=(.+)/)?.[1]; if (add) { $("#url").value = decodeURIComponent(add); $("#own").scrollIntoView({ block: "start" }); $("#url").focus(); }      // a link passed on by the public website
   $("#addForm").onsubmit = async (e) => { e.preventDefault(); const url = $("#url").value.trim(); if (!url) { $("#url").focus(); return; } try { await follow2(await api("process-youtube", { url }), "Your video"); } catch (x) { $("#job").hidden = false; $("#jobText").textContent = x.message; } };
   $("#file").onchange = async (e) => { const f = e.target.files[0]; if (!f) return; const d = new FormData(); d.append("file", f); $("#job").hidden = false; $("#jobText").textContent = "Sending the file…"; try { await follow2(await api("process-file", d), f.name); } catch (x) { $("#jobText").textContent = x.message; } e.target.value = ""; };
   const set = (m) => { mode = m; $("#q").placeholder = PH[m]; $$(".modes button").forEach((b) => b.setAttribute("aria-checked", b.dataset.m === m)); $("#go").textContent = m === "ask" ? "Ask" : "Find"; }; $$(".modes button").forEach((b) => { b.onclick = () => set(b.dataset.m); }); set("ask"); $("#askForm").onsubmit = ask;

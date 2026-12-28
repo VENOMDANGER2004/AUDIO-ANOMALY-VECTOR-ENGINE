@@ -67,10 +67,22 @@
     <details class="script"><summary>Read the whole transcript</summary><p id="script"></p><p id="scriptEn" class="en" lang="en"></p></details>
     <p class="note">Real output of the engine, English translation and mistakes included. The stories were made for this page, and yes, it noticed that the voices are computer-made.</p>
 
+    <div class="own" id="tube">
+      <h3>Now try real YouTube videos</h3>
+      <p>The app has already listened to these four. Pick one, ask, and jump to the exact second.</p>
+      <div class="stories" id="tubes" role="group" aria-label="YouTube videos"></div>
+      <div class="stage">
+        <div class="player"><div class="screen" id="tubeScreen"></div></div>
+        <div class="ask"><h3>Ask this video</h3><div id="tubeChips" class="chips"></div><div id="tubeAnswer" class="answer" aria-live="polite"></div></div>
+      </div>
+      <p class="note">Questions and answers recorded from the app, not written by hand. The videos play from YouTube and belong to their channels.</p>
+    </div>
+
     <div class="own" id="own">
       <h3 id="ownTitle">Use your own video</h3>
-      <p id="ownNote">This works when the app runs on your computer. This page then connects to it by itself.</p>
-      <div id="ownOff"><a class="btn dark" href="#setup">Set it up in 3 steps</a></div>
+      <p id="ownNote">Paste any YouTube link. A new video needs the app on your computer, because the listening happens there and not on this website.</p>
+      <div id="ownOff"><form id="linkForm"><label for="link">YouTube link</label><div class="field"><input id="link" type="url" inputmode="url" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off"><button class="btn dark">Ask this video</button></div></form>
+        <div id="linkOut" role="status"></div><p class="note"><a href="#setup">Set the app up in 3 steps</a></p></div>
       <div id="ownOn" hidden>
         <form id="addForm"><label for="url">Paste a YouTube link</label><div class="field"><input id="url" type="url" inputmode="url" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off"><button class="btn dark" id="add">Listen to it</button></div>
           <p class="note">Or <label class="file" for="file">choose a file<input id="file" type="file" accept="audio/*,video/*"></label> from this device.</p></form>
