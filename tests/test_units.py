@@ -270,6 +270,13 @@ def test_old_api_key_name_still_works(monkeypatch):
 
 
 # ---------------------------------------------------------------- languages
+def test_a_gap_in_unspaced_text_ends_a_phrase():
+    from engine.asr import _spread
+    c = Chunker()
+    c.feed(_spread("当館は夜の九時に閉まります", 0, 3) + _spread("三階には古い地図があります", 3.2, 6))
+    assert [m[1] for m in c.flush()[0].marks] == [0, 3.2]
+
+
 def test_words_of_scripts_with_and_without_spaces():
     from engine.lang import tokens
     assert tokens("लड़कियों ने राष्ट्रगान गाया।") == ["लड़कियों", "ने", "राष्ट्रगान", "गाया"]          # vowel signs stay inside words
@@ -344,3 +351,10 @@ def test_outdated_model_files_are_replaced(tmp_path, monkeypatch):
     (tmp_path / "t").mkdir()
     (tmp_path / "t" / "a.bin").write_bytes(b"old version")
     assert (m.fetch("t") / "a.bin").read_bytes() == new
+
+
+def test_a_sound_is_found_where_it_is_even_in_a_short_recording():
+    from engine.soundsearch import _join
+    row = lambda t, s: {"video_id": "v", "title": "", "url": None, "start_s": float(t), "score": s}      # noqa: E731
+    got = _join([row(t, 0.9 if 40 <= t <= 43 else 0.01) for t in range(48)], 5)
+    assert (got[0]["start"], got[0]["end"], got[0]["score"]) == (40, 45, 0.9) and got[1]["score"] == 0.01

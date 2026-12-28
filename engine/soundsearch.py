@@ -9,7 +9,7 @@ import asyncpg
 import numpy as np
 from pgvector import HalfVector
 
-from .audio import WIN_S
+from .audio import HOP_S, WIN_S
 from .embed import embedder
 from .search import link
 from .sound import labels
@@ -49,17 +49,26 @@ def label_weights(query: str) -> np.ndarray:
 
 
 def _join(rows: Iterable[Mapping], top_k: int) -> list[dict]:
-    """Windows that touch or overlap are one moment, scored by its best window."""
+    """Best moments first. A moment is a peak with its neighbours, as long as they still sound clearly like it."""
+    rows = sorted(rows, key=lambda r: -r["score"])
+    score = {(r["video_id"], round(r["start_s"] / HOP_S)): r["score"] for r in rows}
     moments: list[dict] = []
-    for r in sorted(rows, key=lambda r: (r["video_id"], r["start_s"])):
-        last = moments[-1] if moments else None
-        if last and last["video_id"] == r["video_id"] and r["start_s"] <= last["end"]:
-            last["end"] = r["start_s"] + WIN_S
-            last["score"] = max(last["score"], round(r["score"], 4))
-        else:
-            moments.append({"video_id": r["video_id"], "title": r["title"], "url": r["url"], "start": r["start_s"],
-                            "end": r["start_s"] + WIN_S, "score": round(r["score"], 4)})
-    return sorted(moments, key=lambda m: -m["score"])[:top_k]
+    used: set[tuple[str, int]] = set()
+    for r in rows:
+        vid, i = r["video_id"], round(r["start_s"] / HOP_S)
+        if (vid, i) in used:
+            continue
+        first = last = i
+        while score.get((vid, first - 1), 0.0) >= 0.4 * r["score"] and (vid, first - 1) not in used:
+            first -= 1
+        while score.get((vid, last + 1), 0.0) >= 0.4 * r["score"] and (vid, last + 1) not in used:
+            last += 1
+        used.update((vid, k) for k in range(first - 1, last + 2))
+        moments.append({"video_id": vid, "title": r["title"], "url": r["url"], "start": first * HOP_S,
+                        "end": last * HOP_S + WIN_S, "score": round(r["score"], 4)})
+        if len(moments) == top_k:
+            break
+    return moments
 
 
 async def find_sounds(pool: asyncpg.Pool, query: str, video_id: str | None, top_k: int) -> dict:

@@ -114,6 +114,7 @@ Conformal p-values and FDR control are established statistics; the "absent elsew
 - BM25 is written in plain SQL (`engine/schema.sql`), so it needs no extra extension and updates in the same transaction as the vectors.
 - Vector and keyword scores are added, not merged by rank. Rank fusion gave stray shared words a full vote: Hindi questions found the right English passage in the top 5 only 36% of the time, now 87%.
 - Vectors are stored as `halfvec` with an HNSW index. Searching inside one video uses pgvector's iterative scans, so filters do not lose results.
+- The exact sentence is picked by shared words. Without any, as in an English question about a Hindi video, it is picked by meaning.
 - Passages are committed while transcription is still running.
 - `/ask-video` with a `video_id` notices when no single passage clearly matches the question ("what is it about?", "how does it end?"), and always assumes so for other languages than English. It then reads passages spread over the whole recording, plus the sounds heard in it, within about 4,500 tokens: half of them the closest matches, the rest spread evenly.
 
@@ -136,10 +137,11 @@ Then, in two terminals:
 
 ```bash
 celery -A worker.celery_app worker --loglevel=info      # add --pool=solo on Windows
-python main.py                                          # http://localhost:8000/docs
+python main.py                                          # http://localhost:8000
 ```
 
-Tables are created automatically. To run everything in containers instead: `docker compose --profile app up --build`.
+Open http://localhost:8000 for the website: a short intro, a demo with four stories, and a form for your own videos. The API
+is described at http://localhost:8000/docs. Tables are created automatically. To run everything in containers instead: `docker compose --profile app up --build`.
 
 ### Try it
 
@@ -223,6 +225,14 @@ python -m bench.latency bench_data <MiniLM folder> <whisper-base folder> <record
 After an update that changes the embedding model, stored passages are converted at the next start. Nothing is transcribed again.
 
 From version 1: it kept no timestamps, so old videos must be indexed again. The new database uses its own Docker volume (`pgdata_v2`) and leaves the old one untouched. `YOUR_API_KEY` still works as the key name.
+
+## The website
+
+`web/` is plain HTML, CSS and JavaScript without a build step, served by the app itself. Opened anywhere else, it replays recorded
+output of the engine (`web/data.js`) instead. Three.js, GSAP and Lenis load from a CDN; without them the page still works.
+
+The story voices are Kokoro (Apache 2.0). The odd sounds are CC0 recordings from Freesound, by way of ESC-50: a dog by Jace, a
+rooster by jsbarrett, a chainsaw by UncleSigmund and a sneeze by Electron John.
 
 ## License
 

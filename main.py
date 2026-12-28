@@ -15,6 +15,7 @@ import asyncpg
 from celery.result import AsyncResult
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from openai import AuthenticationError, PermissionDeniedError, RateLimitError
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 from redis.exceptions import RedisError
@@ -319,6 +320,12 @@ async def search_sound(body: SoundRequest, request: Request, p: Pool):
         english = await request.app.state.answerer.english_sound(body.query)
     found = await find_sounds(p, english or body.query, body.video_id, body.top_k)
     return {"query": body.query, **({"understood_as": english} if english else {}), **found}
+
+
+# ---------------------------------------------------------------- the website (last, so that it never hides an API route)
+WEB = Path(__file__).with_name("web")
+if WEB.is_dir():
+    app.mount("/", StaticFiles(directory=WEB, html=True), name="web")
 
 
 if __name__ == "__main__":
