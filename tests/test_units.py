@@ -277,6 +277,13 @@ def test_words_of_scripts_with_and_without_spaces():
     assert tokens("液氧 1891年") == ["液氧", "1891", "年"] and tokens("国歌献唱") == ["国歌", "歌献", "献唱"]
 
 
+def test_token_estimates_are_cautious_but_not_wasteful():
+    from engine.lang import llm_tokens
+    for text, real in (("The Panthers used the San Jose State practice facility. " * 10, 101), ("यह एक अच्छा दिन है। " * 10, 61),
+                       ("六次格莱美奖得主献唱了国歌。" * 10, 140)):
+        assert real <= llm_tokens(text) <= 1.5 * real                    # real counts: o200k tokenizer
+
+
 def test_every_language_has_a_model_a_stemmer_and_an_offset():
     from engine.asr import model_for
     from engine.embed import _offsets

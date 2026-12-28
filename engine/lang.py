@@ -72,6 +72,11 @@ def tokens(text: str) -> list[str]:
 
 
 def llm_tokens(text: str) -> int:
-    """A cautious estimate of what a text costs at a language model. Non-Latin scripts cost several times more."""
-    plain = sum(c < "\u0250" for c in text)
-    return round(plain / 4 + (len(text) - plain) / 1.6) + 1
+    """A cautious estimate of what a text costs at a language model.
+
+    Characters per token, measured with the o200k tokenizer: English 4.8, Hindi 3.0, Punjabi 2.1, Chinese 1.3.
+    """
+    plain = sum(c.isascii() for c in text)
+    accented = sum("\u0080" <= c < "\u0250" for c in text)
+    dense = sum("\u2e80" <= c < "\uac00" or c >= "\uff00" for c in text)              # Chinese, Japanese
+    return round(plain / 4.4 + accented / 1.3 + dense + (len(text) - plain - accented - dense) / 2.1) + 1
