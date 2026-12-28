@@ -1,0 +1,11 @@
+.env
+.venv/
+venv/
+models/
+downloads/
+bench_data/
+__pycache__/
+.pytest_cache/
+*.npz
+!engine/calibration.npz
+!engine/languages.npz

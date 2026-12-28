@@ -1,0 +1,5 @@
+-r requirements.txt
+pytest>=8
+langchain-text-splitters>=0.3     # version 1 baseline in bench/
+jiwer>=3.0                        # word error rate in bench/
+scipy>=1.13                       # test signals in bench/
