@@ -229,10 +229,18 @@ From version 1: it kept no timestamps, so old videos must be indexed again. The 
 
 ## The website
 
+Live, without installing anything:
+
+- https://audio-anomaly-engine.vercel.app picks the design by device: PCs get the PC version, phones and tablets the phone version
+- https://audio-anomaly-engine-phone.vercel.app always shows the phone version
+
+Both are deployed by Vercel from `web/` on every push to `main`. The second one has a build command in its Vercel settings that
+switches the page to the phone version. They replay recorded output; your own videos need the app on your computer.
+
 `web/` is plain HTML, CSS and JavaScript without a build step, served by the app itself. There are two designs: PCs get the files in
 `web/`, phones and tablets the ones in `web/phone/`. Both share the text, the stories and the sounds. Add `#pc` or `#phone` to the address
-to see either one on any device. Opened anywhere else, it replays recorded
-output of the engine (`web/data.js`) instead. Three.js, GSAP and Lenis load from a CDN; without them the page still works.
+to see either one on any device. When the app serves the page, the form for your own videos works. Opened anywhere else, the page
+replays recorded output of the engine (`web/data.js`) instead. Three.js, GSAP and Lenis load from a CDN; without them the page still works.
 
 The story voices are Kokoro (Apache 2.0). The odd sounds are CC0 recordings from Freesound, by way of ESC-50: a dog by Jace, a
 rooster by jsbarrett, a chainsaw by UncleSigmund and a sneeze by Electron John.

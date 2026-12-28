@@ -4,6 +4,7 @@ import { createScene } from "./scene.js";
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), smooth = (x) => x * x * (3 - 2 * x), wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches, mobile = innerWidth <= 860;
+matchMedia("(max-width: 860px)").addEventListener("change", () => location.reload());         // a tablet was turned: the 3D scene is laid out once, for one of the two widths
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch { /* private window */ } } };
 /** Build an element. Text always goes in as text, never as markup. */
