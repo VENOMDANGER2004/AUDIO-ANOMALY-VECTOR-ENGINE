@@ -12,10 +12,10 @@ const BAR_VERTEX = `
 attribute vec4 a0, a1, a2, a3, a4;      // where a bar stands in each shape, and how tall it is
 attribute vec3 aWidth;                  // its width as a bar, as a word, and elsewhere
 attribute vec4 aRnd;                    // three random numbers, and 1 for the odd one
-uniform float uState, uT, uLevel, uHover;
+uniform float uState, uT, uLevel, uHover, uFog, uFat;
 varying vec3 vN; varying vec2 vUv2; varying vec4 vRnd; varying float vFog, vLit;
 vec4 at(float i){ return i < .5 ? a0 : i < 1.5 ? a1 : i < 2.5 ? a2 : i < 3.5 ? a3 : a4; }
-float wide(float i){ return i < .5 ? aWidth.x : i < 1.5 ? aWidth.y : i < 2.5 ? aWidth.x * .55 : aWidth.z; }
+float wide(float i){ return i < .5 ? aWidth.x : i < 1.5 ? aWidth.y : i < 2.5 ? aWidth.x * uFat : aWidth.z; }
 vec3 upOf(float i, vec3 p){ return i > 1.5 && i < 2.5 ? normalize(p + vec3(0., 1e-4, 0.)) : vec3(0, 1, 0); }
 void main(){
   float i = min(floor(uState), 3.), f = uState - i, d = aRnd.x * .42;
@@ -41,11 +41,11 @@ void main(){
   vec3 wp = p + t * v.x + up * v.y + b * v.z;
   vN = normalize(mat3(modelMatrix) * (t * n.x + up * n.y + b * n.z)); vUv2 = uv; vRnd = aRnd;
   vLit = w1 * step(.93, fract(aRnd.y * 7.3 + floor(uT * 1.6 + aRnd.x * 2.) * .137));
-  vec4 mv = viewMatrix * modelMatrix * vec4(wp, 1.); vFog = smoothstep(9., 30., -mv.z); gl_Position = projectionMatrix * mv;
+  vec4 mv = viewMatrix * modelMatrix * vec4(wp, 1.); vFog = smoothstep(uFog, uFog + 21., -mv.z); gl_Position = projectionMatrix * mv;
 }`;
 
 const BAR_FRAGMENT = `
-uniform float uDot, uVenom; uniform vec3 uInk;
+uniform float uDot, uVenom, uThin; uniform vec3 uInk;
 varying vec3 vN; varying vec2 vUv2; varying vec4 vRnd; varying float vFog, vLit;
 void main(){
   vec3 paper = vec3(.945, .925, .875), acid = vec3(.843, 1., .118), blue = vec3(.294, .357, 1.), orange = vec3(1., .54, .12), hot = vec3(1., .24, .43);
@@ -56,12 +56,13 @@ void main(){
   float shade = smoothstep(.62, -.35, l) * mix(.78, .4, vRnd.w);                                      // printed shadow: dots that grow
   vec3 c = mix(base, uInk, step(dots, shade * .72));
   vec2 e = min(vUv2, 1. - vUv2) / max(fwidth(vUv2), 1e-4);
-  c = mix(uInk, c, smoothstep(.6, 1.5, min(e.x, e.y)));                              // inked edges
+  float small = uThin * smoothstep(.17, .36, max(fwidth(vUv2).x, fwidth(vUv2).y));            // far bars on a phone: colour instead of outline
+  c = mix(mix(uInk, base * (.72 + .28 * step(.3, l)), small), c, smoothstep(.6, 1.5, min(e.x, e.y)) * (1. - small * .75));                              // inked edges
   gl_FragColor = vec4(mix(c, uInk, vFog * .92), 1.);
 }`;
 
 const FINAL_FRAGMENT = `
-uniform sampler2D tScene, tText, tLogo, tGlyph; uniform vec2 uRes, uLogo; uniform float uT, uAscii, uOpen, uScroll, uDpr, uVenom, uFade, uSide; uniform vec3 uInk;
+uniform sampler2D tScene, tText, tLogo, tGlyph; uniform vec2 uRes, uLogo; uniform float uT, uAscii, uOpen, uScroll, uDpr, uVenom, uFade, uSide, uEdge; uniform vec2 uBand; uniform vec3 uInk;
 varying vec2 vUv; ${NOISE}
 vec3 hue(float i){ i = mod(i, 4.); return i < 1. ? vec3(.843, 1., .118) : i < 2. ? vec3(1., .24, .43) : i < 3. ? vec3(.294, .357, 1.) : vec3(1., .54, .12); }
 void main(){
@@ -69,11 +70,13 @@ void main(){
   float c = fbm(q * 1.5 + vec2(uT * .025, -uScroll * .5)), band = floor(c * 7.) / 7.;
   vec3 bg = uInk + band * vec3(.075, .045, .13) + smoothstep(.05, .0, abs(fract(c * 7.) - .04)) * vec3(.10, .07, .2);
   // The text needs calm: bars and bright words dissolve on the left (or at the bottom of a phone).
-  float room = uSide > .5 ? smoothstep(.455, .56, vUv.x + (fbm(q * 5. + 3.) - .5) * .26) : smoothstep(.43, .53, vUv.y + (fbm(q * 7. + 3.) - .5) * .16);
+  float room = uSide > .5 ? smoothstep(.455, .56, vUv.x + (fbm(q * 5. + 3.) - .5) * .26) : smoothstep(uEdge + .005, uEdge + .05, vUv.y + (fbm(q * 9. + 3.) - .5) * .07);
+  if (uSide < .5) room *= 1. - smoothstep(uBand.x - .04, uBand.x, vUv.y) * (1. - smoothstep(uBand.y, uBand.y + .04, vUv.y));
   float rows = asp > 1. ? 6. : 9., y = vUv.y * rows, row = floor(y), dir = mod(row, 2.) * 2. - 1.;
   vec2 tu = vec2(fract(vUv.x * asp * rows / 8. * .5 + dir * (uT * .012 + uScroll * .16) + row * .37), (mod(row, 8.) + fract(y)) / 8.);
   float word = texture2D(tText, tu).r, lit = smoothstep(.52, .6, fbm(q * 2.1 + vec2(uT * .07, row * 3.)));
   bg = mix(bg, mix(uInk + vec3(.085, .07, .15), hue(row + floor(uT * .1)) * .8, lit * .75 * room), word * uFade * mix(.55, 1., room));
+  if (uSide < .5) bg = mix(uInk, bg, mix(.0, 1., room));                               // on a phone nothing at all moves behind the text
   float n = fbm(q * 3.2 + uT * .04), am = smoothstep(n - .06, n + .06, uAscii * 1.25 - .12);
   vec4 s = texture2D(tScene, vUv); vec3 col = mix(bg, s.rgb, s.a * step(.5, room + (hash(floor(vUv * uRes / (3. * uDpr))) - .5) * .9));
   if (am > .001) {
@@ -112,7 +115,7 @@ export async function createScene(canvas, { mobile = false, reduced = false } = 
   const put = (s, i, x, y, z, h) => a[s].set([x, y, z, h], i * 4);
 
   { let i = 0; for (let ring = 0; i < N; ring++) {                                   // 0: a record of standing bars
-      const r = 1.5 + ring * .43, n = Math.floor(6.283 * r / .4);
+      const r = (mobile ? .75 : 1.5) + ring * (mobile ? .35 : .43), n = Math.floor(6.283 * r / (mobile ? .33 : .4));
       for (let k = 0; k < n && i < N; k++, i++) { const t = k / n * 6.283 + ring * .31; put(0, i, Math.cos(t) * r, 0, Math.sin(t) * r, .35 + rnd() * 1.1); }
   } }
   { let x = 1e9, z = 7; const W = mobile ? 4.6 : 9.5;                                // 1: rows of words
@@ -127,16 +130,16 @@ export async function createScene(canvas, { mobile = false, reduced = false } = 
     x.font = "900 118px 'Dela Gothic One',Impact,sans-serif"; x.textAlign = "center"; x.textBaseline = "middle"; x.fillText("?", 60, 64);
     const d = x.getImageData(0, 0, 120, 120).data, pts = []; for (let i = 0; i < 14400; i++) if (d[i * 4 + 3] > 120) pts.push(i);
     for (let i = 0; i < N; i++) { const p = pts[Math.floor(rnd() * pts.length)] || 0; put(4, i, (p % 120 - 60) * .055 + rnd() * .05, (60 - Math.floor(p / 120)) * .055, (rnd() - .5) * 1.1, .2 + rnd() * .12); } }
-  for (let i = 0; i < N; i++) { wide[i * 3] = .2; wide[i * 3 + 2] = .27; rand.set([rnd(), rnd(), rnd(), 0], i * 4); }
+  for (let i = 0; i < N; i++) { wide[i * 3] = mobile ? .17 : .2; wide[i * 3 + 2] = .27; rand.set([rnd(), rnd(), rnd(), 0], i * 4); }
   rand[ODD * 4 + 3] = 1; wide[ODD * 3] = .34; wide[ODD * 3 + 2] = mobile ? 1.3 : 1.7; a[0][ODD * 4 + 3] = 3.2; a[2][ODD * 4 + 3] = 2.3; a[4][ODD * 4 + 3] = .5; a[1][ODD * 4 + 3] = .7;
-  { const o = ODD * 4; a[3].set(mobile ? [.2, .3, 2.4, 1.3] : [-.4, .2, 3.4, 1.7], o); a[0].set(mobile ? [1.5, 0, 3.1, 2.6] : [-.6, 0, 4.2, 3.4], o); const v = new T.Vector3(.35, .35, .87).normalize().multiplyScalar(2.1); a[2].set([v.x, v.y, v.z, 1.9], o); }
+  { const o = ODD * 4; a[3].set(mobile ? [1.71, -.35, 2.4, 1.3] : [-.4, .2, 3.4, 1.7], o); a[0].set(mobile ? [0, 0, 0, 3.3] : [-.6, 0, 4.2, 3.4], o); const v = new T.Vector3(mobile ? .5 : .35, mobile ? .55 : .35, mobile ? .67 : .87).normalize().multiplyScalar(2.1); a[2].set([v.x, v.y, v.z, 1.9], o); }
 
   const box = new T.BoxGeometry(1, 1, 1); box.translate(0, .5, 0);
   const geo = new T.InstancedBufferGeometry(); geo.index = box.index; for (const k of ["position", "normal", "uv"]) geo.setAttribute(k, box.attributes[k]);
   a.forEach((x, s) => geo.setAttribute("a" + s, new T.InstancedBufferAttribute(x, 4)));
   geo.setAttribute("aWidth", new T.InstancedBufferAttribute(wide, 3)); geo.setAttribute("aRnd", new T.InstancedBufferAttribute(rand, 4)); geo.instanceCount = N;
   const ink = new T.Color(.047, .039, .075), bars = new T.ShaderMaterial({ vertexShader: BAR_VERTEX, fragmentShader: BAR_FRAGMENT, side: T.DoubleSide,
-    uniforms: { uState: { value: 0 }, uT: { value: 0 }, uLevel: { value: 0 }, uHover: { value: 0 }, uDot: { value: 5 }, uVenom: { value: 0 }, uInk: { value: ink } } });
+    uniforms: { uState: { value: 0 }, uT: { value: 0 }, uLevel: { value: 0 }, uHover: { value: 0 }, uFog: { value: 9 }, uFat: { value: mobile ? 1.05 : .55 }, uThin: { value: mobile ? 1 : 0 }, uDot: { value: 5 }, uVenom: { value: 0 }, uInk: { value: ink } } });
   const mesh = new T.Mesh(geo, bars); mesh.frustumCulled = false; const world = new T.Scene(), group = new T.Group(); group.add(mesh); world.add(group);
   const cam = new T.PerspectiveCamera(mobile ? 52 : 42, 1, .1, 80);
 
@@ -152,18 +155,24 @@ export async function createScene(canvas, { mobile = false, reduced = false } = 
 
   const rt = new T.WebGLRenderTarget(4, 4, { samples: mobile ? 2 : 4, minFilter: T.LinearFilter, magFilter: T.LinearFilter });
   const U = { tScene: { value: rt.texture }, tText: { value: text }, tLogo: { value: logo }, tGlyph: { value: glyph }, uRes: { value: new T.Vector2() }, uLogo: { value: new T.Vector2() }, uT: { value: 0 }, uAscii: { value: 0 },
-    uOpen: { value: reduced ? 1 : 0 }, uScroll: { value: 0 }, uDpr: { value: 1 }, uVenom: { value: 0 }, uFade: { value: 1 }, uSide: { value: mobile ? 0 : 1 }, uInk: { value: ink } };
+    uOpen: { value: reduced ? 1 : 0 }, uScroll: { value: 0 }, uDpr: { value: 1 }, uVenom: { value: 0 }, uFade: { value: 1 }, uSide: { value: mobile ? 0 : 1 }, uEdge: { value: .5 }, uBand: { value: new T.Vector2(-2, -1) }, uInk: { value: ink } };
   const last = new T.Scene(); last.add(new T.Mesh(new T.PlaneGeometry(2, 2), new T.ShaderMaterial({ vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }", fragmentShader: FINAL_FRAGMENT, uniforms: U, depthTest: false })));
   const flat = new T.OrthographicCamera();
 
-  const api = { state: 0, level: 0, ascii: 0, venom: 0, scroll: 0, fade: 1, open: reduced ? 1 : 0, active: true, px: 0, py: 0, hover: 0, frames: 0 };
-  let W = 0, H = 0, dpr = 1, quality = 1;
+  const api = { state: 0, level: 0, ascii: 0, venom: 0, scroll: 0, fade: 1, open: reduced ? 1 : 0, active: true, px: 0, py: 0, hover: 0, frames: 0, base: 0, endBase: 0, textTop: 0, band: null };
+  let W = 0, H = 0, dpr = 1, quality = 1; const b0 = bars.uniforms;
   // One line per shape: camera x, y, z, look-at y, z, and how far the object sits from the middle (x, y).
-  const SHOTS = mobile ? [[0, 8.4, 17.5, 0, 0, 0, 3.4], [0, 1.5, 7.2, -1.2, -6, 0, 1.2], [0, .4, 11, 0, 0, 0, 1.9], [0, 0, 13.5, 0, 0, 0, 1.9], [0, 0, 13, 0, 0, 0, 2.6]]
-                       : [[0, 7.6, 17.6, 0, 0, 5.9, 1.5], [0, 2.4, 8.2, -.6, -7, 3.4, .4], [0, .6, 11, 0, 0, 3.6, 0], [0, 0, 17, 0, 0, 5.2, 0], [0, 0, 11.5, 0, 0, 3.7, 0]];
+  const SHOTS = [[0, 7.6, 17.6, 0, 0, 5.9, 1.5], [0, 2.4, 8.2, -.6, -7, 3.4, .4], [0, .6, 11, 0, 0, 3.6, 0], [0, 0, 17, 0, 0, 5.2, 0], [0, 0, 11.5, 0, 0, 3.7, 0]];
+  // Phones: every shape is centred between the top bar and the text, and is as large as that space allows.
+  // e: how far from above we look, hx and hy: half its width and height, ly: its middle.
+  const FIT = [{ e: .5, hx: 5.75, hy: 3.9, ly: .7 }, { at: [0, 3.6, 6.6], look: [-1.5, -2.2] }, { e: .1, hx: 3.5, hy: 3.6, ly: 0 }, { e: 0, hx: 2.5, hy: 2.2, ly: .3 }, { e: 0, hx: 2.5, hy: 3.05, ly: -.1 }];
+  function fit(i) {
+    const f = FIT[i], top = (i === 0 ? api.base : i === 4 ? api.endBase : 0) || innerHeight * .5; if (f.at) return [...f.at, ...f.look, 0, 0, top];
+    const tan = Math.tan(cam.fov * Math.PI / 360), d = Math.max(f.hx / (tan * cam.aspect), f.hy / (tan * Math.max(120, top - 78) / H)); return [0, f.ly + Math.sin(f.e) * d, Math.cos(f.e) * d, f.ly, 0, 0, 0, top];
+  }
   function size() {
     const w = canvas.clientWidth, h = canvas.clientHeight; if (!w || !h) return;
-    dpr = Math.min(window.devicePixelRatio || 1, mobile ? 1.3 : 1.5) * quality; W = w; H = h; gl.setPixelRatio(dpr); gl.setSize(w, h, false);
+    dpr = Math.min(window.devicePixelRatio || 1, mobile ? 1.6 : 1.5) * quality; W = w; H = h; gl.setPixelRatio(dpr); gl.setSize(w, h, false);
     const pw = Math.round(w * dpr), ph = Math.round(h * dpr); rt.setSize(pw, ph); U.uRes.value.set(pw, ph); U.uDpr.value = dpr; bars.uniforms.uDot.value = (mobile ? 3.6 : 4.2) * dpr;
     const lw = Math.min(pw * .92, ph * 1.3); U.uLogo.value.set(lw, lw / 2); cam.aspect = w / h; cam.updateProjectionMatrix();
   }
@@ -179,8 +188,9 @@ export async function createScene(canvas, { mobile = false, reduced = false } = 
     if (canvas.clientWidth !== W || Math.abs(canvas.clientHeight - H) > 90) size();
     const dt = Math.min(.05, (now - prev) / 1000 || .016); prev = now; t += reduced ? 0 : dt; api.frames++;
     if (dt > .03) slow++; else slow = Math.max(0, slow - .5); if (slow > 45 && quality > .55) { quality -= .18; slow = 0; size(); }     // a slow device gets fewer pixels
-    mx += (api.px - mx) * .06; my += (api.py - my) * .06; const s = Math.max(0, Math.min(3.999, api.state)), i = Math.floor(s), f = s - i, k = f * f * (3 - 2 * f), A = SHOTS[i], B = SHOTS[i + 1], m = A.map((x, j) => x + (B[j] - x) * k);
+    mx += (api.px - mx) * .06; my += (api.py - my) * .06; const s = Math.max(0, Math.min(3.999, api.state)), i = Math.floor(s), f = s - i, k = f * f * (3 - 2 * f), A = mobile ? fit(i) : SHOTS[i], B = mobile ? fit(i + 1) : SHOTS[i + 1], m = A.map((x, j) => x + (B[j] - x) * k);
     cam.position.set(m[0] + mx * .8, m[1] - my * .6, m[2]); cam.lookAt(0, m[3], m[4]); group.position.set(m[5], m[6], 0);
+    if (mobile) { cam.setViewOffset(W, H, 0, H / 2 - (68 + m[7]) / 2, W, H); U.uEdge.value = 1 - (api.textTop || m[7]) / H; U.uBand.value.set(...(api.band ? [1 - api.band[1] / H, 1 - api.band[0] / H] : [-2, -1])); b0.uFog.value = Math.max(9, cam.position.length() + (s > .5 && s < 1.6 ? -2 : 1)); }
     const tilt = [0, 0, 0, -.62, -.25], spin = [1, 0, 1, 0, 0], w = spin[i] + (spin[i + 1] - spin[i]) * k; group.rotation.set(0, i === 0 ? mx * .25 * w : w * (Math.sin(t * .25) * .35 + mx * .5) + (1 - w) * mx * .18 + tilt[i] + (tilt[i + 1] - tilt[i]) * k, 0);
     const b = bars.uniforms; b.uState.value = s; b.uT.value = t; b.uLevel.value += (api.level - b.uLevel.value) * .25; b.uHover.value += (api.hover - b.uHover.value) * .15; b.uVenom.value = U.uVenom.value = api.venom;
     U.uT.value = t; U.uAscii.value = api.ascii; U.uScroll.value = api.scroll; U.uOpen.value = api.open; U.uFade.value = api.fade;

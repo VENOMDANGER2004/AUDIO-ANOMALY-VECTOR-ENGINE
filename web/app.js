@@ -3,7 +3,7 @@ import { createScene } from "./scene.js";
 
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), smooth = (x) => x * x * (3 - 2 * x), wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches, mobile = innerWidth < 860;
+const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches, mobile = innerWidth <= 860;
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch { /* private window */ } } };
 /** Build an element. Text always goes in as text, never as markup. */
@@ -36,14 +36,18 @@ console.log("%c▮▮▮%c▮%c▮▮  You opened the console, so you are the od
 /* ------------------------------------------------ 3D scene and scrolling */
 let scene = null; const arts = $$(".chapters article"), hero = $("#top"), how = $("#how"), end = $("#end"); let asciiEgg = 0, ascii = 0, venomOn = false, hurry = false;
 const firstVisit = !reduced && !sessionStorageGet("opened"); function sessionStorageGet(k) { try { return sessionStorage.getItem(k); } catch { return null; } }
-const heroWrap = $(".wrap", hero), nav = $(".nav"); const showHero = () => { for (const x of [heroWrap, nav]) { x.style.transition = "opacity .4s ease-out, transform .5s ease-out"; x.style.opacity = 1; x.style.transform = "none"; } };
-if (firstVisit) { for (const x of [heroWrap, nav]) x.style.opacity = 0; heroWrap.style.transform = "translateY(26px)"; setTimeout(() => { hurry = true; if (!scene) showHero(); }, 4500); }      // never leave the page empty, whatever happens
+const heroTitle = $("h1"), endTitle = $("#end h2"), panels = $$(".chapters article > div"), heroWrap = $(".wrap", hero), nav = $(".nav"); const showHero = () => { for (const x of [heroWrap, nav]) { x.style.transition = "opacity .4s ease-out, transform .5s ease-out"; x.style.opacity = 1; x.style.transform = "none"; x.style.pointerEvents = ""; } };
+if (firstVisit) { for (const x of [heroWrap, nav]) { x.style.opacity = 0; x.style.pointerEvents = "none"; } heroWrap.style.transform = "translateY(26px)"; setTimeout(() => { hurry = true; if (!scene) showHero(); }, 4500); }      // never leave the page empty, whatever happens
 
 function follow() {
   requestAnimationFrame(follow); if (!scene) return; const vh = innerHeight, r = (e) => e.getBoundingClientRect(), p = (top, a, b) => clamp((a * vh - top) / ((a - b) * vh));
   const H = r(hero), W = r(how), E = r(end); if (H.bottom < vh * .6 && scene.open < 1) { scene.open = 1; showHero(); } scene.active = H.bottom > 0 || (W.top < vh && W.bottom > 0) || E.top < vh;
   scene.state = p(W.top, 1, .1) + p(r(arts[1]).top, .95, .15) + p(r(arts[2]).top, .95, .15) + p(E.top, .85, .1) * .999;
   const target = asciiEgg ? 1 : Math.max(smooth(clamp((-H.top / H.height - .3) / .5)) * (H.bottom > 0 ? 1 : 0), W.top > 0 && W.top < vh ? smooth(W.top / vh) : 0, E.top > 0 && E.top < vh ? smooth(E.top / vh) : 0);
+  if (mobile) {                                                                      // phones: bars keep clear of the text, wherever it has scrolled to
+    const h = heroTitle.getBoundingClientRect().top, e = endTitle.getBoundingClientRect().top, up = panels.map(r).find((x) => x.top < vh * .5 - 2 && x.bottom > 0);
+    scene.base = h + scrollY - 10; scene.endBase = e - E.top - 12; scene.textTop = E.top < vh ? e - 12 : scene.state > .01 ? vh * .5 : h - 10; scene.band = up ? [up.top, up.bottom] : null;
+  }
   ascii += (target - ascii) * .14; scene.ascii = ascii; scene.scroll = scrollY / vh; scene.venom += ((venomOn ? 1 : 0) - scene.venom) * .08; scene.fade = W.top < vh && W.bottom > 0 && scene.state < 1.5 ? .35 : 1;
 }
 (document.fonts?.ready ?? Promise.resolve()).then(() => Promise.race([Promise.all(["Dela Gothic One", "Modak", "Rubik Wet Paint"].map((f) => document.fonts.load(`40px "${f}"`, "अA?"))).catch(() => 0), wait(1200)]))
@@ -63,7 +67,7 @@ if (gsap && window.ScrollTrigger && !reduced) {
   if (window.Lenis && matchMedia("(pointer: fine)").matches) { const lenis = new Lenis({ lerp: .12, anchors: { offset: -60 } }); lenis.on("scroll", ScrollTrigger.update); gsap.ticker.add((t) => lenis.raf(t * 1000)); gsap.ticker.lagSmoothing(0); }
   $$(".tape span").forEach((s, i) => gsap.fromTo(s, { xPercent: i ? -30 : 0 }, { xPercent: i ? 0 : -30, ease: "none", scrollTrigger: { trigger: ".tape", start: "top bottom", end: "bottom top", scrub: .6 } }));
   if (window.SplitText) document.fonts.ready.then(() => $$("h2").forEach((h) => ScrollTrigger.create({ trigger: h, start: "top 94%", once: true, onEnter() { const s = SplitText.create(h, { type: "words,chars" }); gsap.from(s.chars, { yPercent: 46, rotate: 7, scaleY: 1.5, transformOrigin: "50% 100%", duration: .5, stagger: .014, ease: "power3.out", onComplete: () => s.revert() }); } })));
-  gsap.utils.toArray(".chapters article > div").forEach((d) => gsap.fromTo(d, { y: 70 }, { y: -50, ease: "none", scrollTrigger: { trigger: d.parentNode, start: "top bottom", end: "bottom top", scrub: true } }));
+  if (!mobile) gsap.utils.toArray(".chapters article > div").forEach((d) => gsap.fromTo(d, { y: 70 }, { y: -50, ease: "none", scrollTrigger: { trigger: d.parentNode, start: "top bottom", end: "bottom top", scrub: true } }));
   ScrollTrigger.create({ trigger: "#ba", start: "top 85%", once: true, onEnter: () => gsap.from(".bars i", { scaleX: .15, duration: .9, stagger: .04, ease: "power3.out" }) });
   ScrollTrigger.create({ trigger: "#dots", start: "top 90%", once: true, onEnter: () => gsap.from("#dots i", { scale: .2, duration: .35, stagger: { each: .006, from: "random" } }) });
 }
@@ -157,9 +161,9 @@ pick(0); step(0);
 
 /* ------------------------------------------------ the little game */
 { const box = $("#game"), pairs = [["O", "Q"], ["अ", "आ"], ["シ", "ツ"], ["n", "ñ"], ["語", "話"]]; let round, t0;
-  const next = () => { if (round === pairs.length) return done(); const [a, b] = pairs[round], n = 28, odd = Math.floor(Math.random() * n), g = el("div", { className: "grid" });
+  const next = () => { box.parentNode.classList.add("playing"); if (round === pairs.length) return done(); const [a, b] = pairs[round], n = 28, odd = Math.floor(Math.random() * n), g = el("div", { className: "grid" });
     for (let i = 0; i < n; i++) g.append(el("button", { type: "button", textContent: i === odd ? b : a, onclick(e) { if (i !== odd) { e.currentTarget.className = "no"; return; } round++; next(); } })); box.replaceChildren(el("p", { textContent: `Round ${round + 1} of ${pairs.length}. Tap the one that differs.` }), g); };
-  const done = () => { const s = (performance.now() - t0) / 1000, win = s < 12; box.replaceChildren(el("p", { textContent: `Done in ${s.toFixed(1)} seconds. On a laptop, the detector checked a whole 47-second story in 0.4.` }), el("button", { type: "button", className: "btn", textContent: "Play again", onclick: start })); if (win) { confetti(pairs.flat()); egg("game", `${s.toFixed(1)} seconds. You have odd eyes.`); } };
+  const done = () => { box.parentNode.classList.remove("playing"); const s = (performance.now() - t0) / 1000, win = s < 12; box.replaceChildren(el("p", { textContent: `Done in ${s.toFixed(1)} seconds. On a laptop, the detector checked a whole 47-second story in 0.4.` }), el("button", { type: "button", className: "btn", textContent: "Play again", onclick: start })); if (win) { confetti(pairs.flat()); egg("game", `${s.toFixed(1)} seconds. You have odd eyes.`); } };
   const start = () => { round = 0; t0 = performance.now(); next(); }; $("#gameStart").onclick = start; }
 
 /* ------------------------------------------------ architecture, results, setup */
