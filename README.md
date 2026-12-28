@@ -235,7 +235,8 @@ Live, without installing anything:
 - https://audio-anomaly-engine-phone.vercel.app always shows the phone version
 
 Both are deployed by Vercel from `web/` on every push to `main`. The second one has a build command in its Vercel settings that
-switches the page to the phone version. They replay recorded output; your own videos need the app on your computer.
+switches the page to the phone version. They replay recorded output: the four stories, and
+questions about four YouTube videos that play from YouTube. A new video needs the app on your computer; the page passes the link on to it.
 
 `web/` is plain HTML, CSS and JavaScript without a build step, served by the app itself. There are two designs: PCs get the files in
 `web/`, phones and tablets the ones in `web/phone/`. Both share the text, the stories and the sounds. Add `#pc` or `#phone` to the address

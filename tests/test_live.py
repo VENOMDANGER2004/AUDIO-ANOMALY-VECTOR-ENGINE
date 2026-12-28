@@ -278,3 +278,22 @@ def test_translation_keeps_lines_apart_and_reports_problems(client):
         assert client.post("/translate", json={"lines": ["語" * 1400] * 6}).status_code == 413
     finally:
         main.app.state.answerer = real
+
+
+def test_answers_can_cite_with_the_other_kind_of_brackets():
+    from engine.answer import Answerer, cited
+
+    async def reply():
+        for x in ("A dog barked ", "【", "2】【1", "】."):
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=x))])
+
+    async def create(**kw):
+        return reply()
+
+    async def read():
+        a = Answerer()
+        a._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        return "".join([x async for x in a.stream("What barked?", [], [])])
+    text = asyncio.run(read())
+    assert text == "A dog barked [2][1]."
+    assert cited(text, 2) == [1, 2]
