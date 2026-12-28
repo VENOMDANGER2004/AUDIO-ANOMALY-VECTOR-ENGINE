@@ -106,6 +106,26 @@ def test_prompt_contains_sources_and_overlapping_sounds_only():
     assert "[1] Title (1:00-1:30)" in p and "SOUND EVENT at 1:10: Glass" in p and "Siren" not in p and "Dog" not in p
 
 
+def test_overview_prompt_lists_sounds_flags_and_missing_parts():
+    h = [Hit(i, "v", "Title", None, i * 60.0, i * 60.0 + 30, f"Part {i}.", 0.5) for i in range(3)]
+    ev = [{"video_id": "v", "start": 893.0, "end": 896.0, "label": "Harp"}]
+    snd = [{"label": "Applause", "times": [[i * 10.0, i * 10.0 + 4] for i in range(8)], "peak": 0.8}]
+    p = build_prompt("What is it about?", h, ev, snd, 9)[1]["content"]
+    assert "3 of its 9 passages" in p and "- Applause: 0:00-0:04" in p and "and 2 more" in p and "- 14:53-14:56: Harp" in p
+    assert "complete recording" in build_prompt("?", h, [], [], 3)[1]["content"]
+
+
+def test_clear_sounds_skip_talking_and_join_spans(monkeypatch):
+    from engine import soundsearch
+    monkeypatch.setattr(soundsearch, "labels", lambda: ["Speech", "Applause", "Dog"])
+    p = np.zeros((30, 3), np.float32)
+    p[:, 0] = 0.9
+    p[[4, 5, 6, 20], 1] = [0.3, 0.8, 0.3, 0.5]
+    p[9, 2] = 0.3                                              # too faint to report
+    got = soundsearch._clear_sounds(np.arange(30.0), p)
+    assert [(x["label"], x["times"]) for x in got] == [("Applause", [[4.0, 8.0], [20.0, 22.0]])]
+
+
 def test_small_helpers():
     assert cited("Yes [2][1], and [7].", 3) == [1, 2]
     assert clock(3725) == "1:02:05"

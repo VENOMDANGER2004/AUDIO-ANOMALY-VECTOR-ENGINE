@@ -87,6 +87,7 @@ Conformal p-values and FDR control are established statistics; the "absent elsew
 - BM25 is written in plain SQL (`engine/schema.sql`), so it needs no extra extension and updates in the same transaction as the vectors.
 - Vectors are stored as `halfvec` with an HNSW index. Searching inside one video uses pgvector's iterative scans, so filters do not lose results.
 - Passages are committed while transcription is still running.
+- `/ask-video` with a `video_id` notices when no single passage matches the question ("what is it about?", "how does it end?"). It then reads passages spread over the whole recording, plus the sounds heard in it, within about 3,500 tokens.
 
 ---
 

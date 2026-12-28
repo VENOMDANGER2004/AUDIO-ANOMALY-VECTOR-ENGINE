@@ -15,6 +15,8 @@ from .embed import embedder, reranker
 
 CANDIDATES = 50          # taken from each of the two searches
 RERANK = 15              # fused candidates the cross-encoder reads
+SURE = 0.9               # a best match below this means the question is not about one particular passage
+OVERVIEW_CHARS = 14_000  # about 3,500 tokens: fits free LLM plans that allow 8,000 tokens a minute
 
 
 def _sql(filtered: bool) -> str:
@@ -131,3 +133,28 @@ async def search(pool: asyncpg.Pool, query: str, *, video_id: str | None = None,
     for h in hits[:top_k]:
         pinpoint(h, query, marks[h.id])
     return hits[:top_k], {k: round(1000 * v, 1) for k, v in ms.items()}
+
+
+async def whole_recording(pool: asyncpg.Pool, query: str, video_id: str, hits: list[Hit]) -> tuple[list[Hit], int]:
+    """Passages spread evenly over one recording, with its start, its end and the best matches, in time order.
+
+    Five best matches cannot answer "what is this about?" or "how does it end?": nothing in the text resembles
+    the question. Also returns how many passages the recording has, so the reader knows if some are missing.
+    """
+    vec = await asyncio.to_thread(embedder().query, query)
+    rows = await pool.fetch("""
+        SELECT c.id, c.video_id, v.title, v.url, c.start_s, c.end_s, c.body, c.marks, 1 - (c.embedding <=> $1) AS sim
+        FROM chunks c JOIN videos v ON v.id = c.video_id WHERE c.video_id = $2 ORDER BY c.seq""",
+                            HalfVector(np.asarray(vec)), video_id)
+    best = {h.id for h in hits}
+    keep = {i for i, r in enumerate(rows) if r["id"] in best}
+    room = OVERVIEW_CHARS - sum(len(rows[i]["body"]) for i in keep)
+    n = int(room / max(1.0, np.mean([len(r["body"]) for r in rows]))) if rows else 0
+    keep |= set(range(len(rows))) if n >= len(rows) else {round(i) for i in np.linspace(0, len(rows) - 1, max(2, n))}
+    out = []
+    for i in sorted(keep):
+        r = rows[i]
+        h = Hit(r["id"], r["video_id"], r["title"], r["url"], r["start_s"], r["end_s"], r["body"], r["sim"])
+        pinpoint(h, query, json.loads(r["marks"]))
+        out.append(h)
+    return out, len(rows)

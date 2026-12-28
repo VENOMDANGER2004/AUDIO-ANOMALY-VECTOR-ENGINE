@@ -15,6 +15,7 @@ from .search import link
 from .sound import labels
 
 TOP_LABELS = 4
+WEAK = 0.1               # best scores under this are guesses, and are reported as such
 
 
 @lru_cache(maxsize=1)
@@ -27,7 +28,8 @@ def label_weights(query: str) -> np.ndarray:
     sim = _label_vectors() @ embedder().query(f"the sound of {query.lower()}")
     best = np.argsort(-sim)[:TOP_LABELS]
     w = np.zeros(len(sim), np.float32)
-    w[best] = np.exp((sim[best] - sim[best[0]]) / 0.03)          # close matches share, distant ones fade out
+    best = best[sim[best] >= sim[best[0]] - 0.05]                # "laughing" must not also listen for "humming"
+    w[best] = np.exp((sim[best] - sim[best[0]]) / 0.03)          # close matches share the weight
     return w / w.sum()
 
 
@@ -57,4 +59,38 @@ async def find_sounds(pool: asyncpg.Pool, query: str, video_id: str | None, top_
     for m in moments:
         m["link"] = link(m.pop("url"), m["start"])
     best = np.argsort(-w)[:TOP_LABELS]
-    return {"listening_for": [labels()[i] for i in best if w[i] >= 0.05], "matches": moments}
+    out = {"listening_for": [labels()[i] for i in best if w[i] >= 0.05], "matches": moments}
+    if not moments or moments[0]["score"] < WEAK:
+        out["note"] = "Nothing here clearly matches. These are only the closest moments."
+    return out
+
+
+# Classes that describe talking or the room rather than something that happens.
+_BACKGROUND = ("speech", "narration", "conversation", "silence", "inside,", "outside,", "babbling", "hubbub",
+               "chatter", "field recording", "noise", "echo", "reverberation")
+
+
+async def heard(pool: asyncpg.Pool, video_id: str) -> list[dict]:
+    """The clearest sounds in one recording and when they occur, for questions about what can be heard."""
+    rows = await pool.fetch("SELECT start_s, probs FROM sounds WHERE video_id = $1 ORDER BY start_s", video_id)
+    if not rows:
+        return []
+    return await asyncio.to_thread(_clear_sounds, np.array([r["start_s"] for r in rows]),
+                                   np.stack([r["probs"].to_numpy() for r in rows]).astype(np.float32))
+
+
+def _clear_sounds(starts: np.ndarray, probs: np.ndarray, limit: int = 10) -> list[dict]:
+    names, peak, out = labels(), probs.max(0), []
+    for j in np.argsort(-peak):
+        if peak[j] < 0.4 or len(out) == limit:
+            break
+        if any(b in names[j].lower() for b in _BACKGROUND):
+            continue
+        spans: list[list[float]] = []
+        for t in starts[probs[:, j] >= 0.25]:
+            if spans and t <= spans[-1][1] + 1:
+                spans[-1][1] = float(t + WIN_S)
+            else:
+                spans.append([float(t), float(t + WIN_S)])
+        out.append({"label": names[j], "times": spans, "peak": round(float(peak[j]), 2)})
+    return out

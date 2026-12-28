@@ -15,6 +15,7 @@ import asyncpg
 from celery.result import AsyncResult
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
+from openai import AuthenticationError, PermissionDeniedError, RateLimitError
 from pydantic import BaseModel, Field, StringConstraints
 from redis.exceptions import RedisError
 
@@ -23,8 +24,8 @@ from engine.answer import Answerer, cited
 from engine.config import settings
 from engine.embed import embedder, reranker
 from engine.queue import INGEST, celery_app, check_queue
-from engine.search import link, search
-from engine.soundsearch import find_sounds
+from engine.search import SURE, link, search, whole_recording
+from engine.soundsearch import find_sounds, heard
 from engine.sources import watch_url, youtube_id
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -212,22 +213,43 @@ async def search_video(body: SearchRequest, p: Pool):
     return {"query": body.query, "matches": [h.public() for h in hits], "timings_ms": ms}
 
 
+def _llm_problem(e: Exception) -> tuple[int, str]:
+    if isinstance(e, RateLimitError):
+        return 429, "The language model's rate limit is used up. Wait a minute and ask again."
+    if isinstance(e, AuthenticationError | PermissionDeniedError):
+        return 502, "The language model refused the key. Check LLM_API_KEY."
+    return 502, "The language model could not be reached."
+
+
 @app.post("/ask-video")
 async def ask_video(body: AskRequest, request: Request, p: Pool):
-    """Answer from the recordings only, with numbered sources that link to the exact moment."""
+    """Answer from the recordings only, with numbered sources that link to the exact moment.
+
+    With `video_id`, questions about the whole recording ("what is it about?", "how does it end?") are answered from
+    passages spread over all of it; `mode` in the reply says which way was used.
+    """
     if body.video_id:
         await video_or_404(p, body.video_id)
     hits, ms = await search(p, body.query, video_id=body.video_id, top_k=body.top_k, rerank=body.rerank)
-    sources = [{"n": n, **h.public()} for n, h in enumerate(hits, 1)]
-    base = {"query": body.query, "sources": sources, "sources_used": len(sources), "timings_ms": ms}
-    answerer: Answerer = request.app.state.answerer
     if not hits:
-        return {**base, "answer": "Nothing has been indexed yet."}
+        return {"query": body.query, "answer": "No speech has been indexed here yet.", "sources": [], "sources_used": 0,
+                "timings_ms": ms}
+    total, sounds = None, []
+    if body.video_id:
+        sounds = await heard(p, body.video_id)
+        if (hits[0].relevance or 0) < SURE:
+            hits, total = await whole_recording(p, body.query, body.video_id, hits)
+    sources = [{"n": n, **h.public()} for n, h in enumerate(hits, 1)]
+    base = {"query": body.query, "mode": "passages" if total is None else "whole recording", "timings_ms": ms}
+    answerer: Answerer = request.app.state.answerer
     if not answerer.ready:
-        return {**base, "answer": None, "note": "Set LLM_API_KEY to get a written answer. These passages match best."}
+        best = sorted(sources, key=lambda x: -x["score"])[:body.top_k]
+        return {**base, "answer": None, "sources": best, "sources_used": len(best),
+                "note": "Set LLM_API_KEY to get a written answer. These passages match best."}
     events = [_event(r) for r in await p.fetch(
         "SELECT * FROM anomalies WHERE video_id = ANY($1) ORDER BY q_value, start_s LIMIT 100",
         list({h.video_id for h in hits}))]
+    pieces = answerer.stream(body.query, hits, events, sounds, total)
 
     if body.stream:
         async def sse():
@@ -236,21 +258,25 @@ async def ask_video(body: AskRequest, request: Request, p: Pool):
             yield msg("sources", sources)
             text = ""
             try:
-                async for piece in answerer.stream(body.query, hits, events):
+                async for piece in pieces:
                     text += piece
                     yield msg("token", piece)
-                yield msg("done", {"cited": cited(text, len(hits)), "timings_ms": ms})
-            except Exception:                                            # headers are gone: report in-stream
+                yield msg("done", {"cited": cited(text, len(hits)), "mode": base["mode"], "timings_ms": ms})
+            except Exception as e:                                       # headers are gone: report in-stream
                 log.exception("LLM stream failed")
-                yield msg("error", "The language model could not be reached.")
+                yield msg("error", _llm_problem(e)[1])
         return StreamingResponse(sse(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
     try:
-        text = "".join([piece async for piece in answerer.stream(body.query, hits, events)])
+        text = "".join([piece async for piece in pieces])
     except Exception as e:
         log.exception("LLM call failed")
-        raise HTTPException(502, "The language model could not be reached.") from e
-    return {**base, "answer": text, "cited": cited(text, len(hits))}
+        code, why = _llm_problem(e)
+        raise HTTPException(code, why) from e
+    used = cited(text, len(hits))
+    if total is not None:                                                # an overview reads many passages: list the cited ones
+        sources = [x for x in sources if x["n"] in used]
+    return {**base, "answer": text, "cited": used, "sources": sources, "sources_used": len(sources)}
 
 
 # ---------------------------------------------------------------- what was heard, and what does not belong
