@@ -1,0 +1,8 @@
+.git
+.env
+models
+downloads
+bench
+bench_data
+tests
+**/__pycache__

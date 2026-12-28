@@ -1,90 +1,66 @@
-import os
-import psycopg2
-from celery import Celery
-import yt_dlp
-import whisper
-from sentence_transformers import SentenceTransformer
-from langchain_text_splitters import RecursiveCharacterTextSplitter
+"""Background worker.   Run:  celery -A worker.celery_app worker --loglevel=info   (add --pool=solo on Windows)"""
+from __future__ import annotations
 
-# Initialize Celery
-celery_app = Celery(
-    "youtube_worker",
-    broker="redis://localhost:6379/0",
-    backend="redis://localhost:6379/0"
-)
+import logging
+import tempfile
+from pathlib import Path
 
-# Load the AI models globally
-print("[WORKER] Loading Whisper AI model...")
-model = whisper.load_model("base")
+from celery.signals import worker_init, worker_process_init
 
-print("[WORKER] Loading Embedding model...")
-embed_model = SentenceTransformer('all-MiniLM-L6-v2')
+from engine import db
+from engine.asr import recogniser
+from engine.audio import AudioError
+from engine.config import settings
+from engine.embed import embedder
+from engine.pipeline import Busy, ingest, mark_failed
+from engine.queue import INGEST, celery_app
+from engine.sound import tagger
+from engine.sources import PermanentError, download_youtube
 
-
-def save_to_db(video_id, chunks):
-    """Saves the text chunks and their vector embeddings to PostgreSQL."""
-    conn = psycopg2.connect("postgresql://admin:rootpassword@localhost:5432/anomaly_engine")
-    cur = conn.cursor()
-
-    for chunk in chunks:
-        vector = embed_model.encode(chunk).tolist()
-        cur.execute(
-            "INSERT INTO youtube_chunks (video_id, text_content, embedding) VALUES (%s, %s, %s)",
-            (video_id, chunk, vector)
-        )
-
-    conn.commit()
-    cur.close()
-    conn.close()
+log = logging.getLogger("engine.worker")
 
 
-@celery_app.task(name="download_and_transcribe")
-def download_and_transcribe_task(youtube_url: str):
-    """Downloads audio, transcribes, chunks, embeds, and saves to pgvector."""
-    output_dir = "downloads"
-    if not os.path.exists(output_dir):
-        os.makedirs(output_dir)
+@worker_init.connect
+def prepare(**_) -> None:
+    db.migrate()
 
-    ydl_opts = {
-        'format': 'm4a/bestaudio/best',
-        'outtmpl': f'{output_dir}/%(id)s.%(ext)s',
-        'postprocessors': [{
-            'key': 'FFmpegExtractAudio',
-            'preferredcodec': 'm4a',
-        }],
-    }
 
+@worker_process_init.connect
+def warm(**_) -> None:
+    """Load the models before the first job arrives, inside the process that will use them."""
+    for load in (recogniser, embedder, tagger):
+        load()
+
+
+@celery_app.task(name=INGEST, bind=True, max_retries=3)
+def ingest_task(self, video_id: str, url: str | None, title: str, path: str | None, force: bool = False) -> dict:
+    def progress(stage: str, percent: float, **more) -> None:
+        self.update_state(state="PROGRESS", meta={"stage": stage, "percent": round(percent), **more})
+
+    upload = Path(path).resolve() if path else None
+    if upload and upload.parent != settings().data_dir.resolve():       # never read or delete anything else
+        raise PermanentError("file is outside the upload folder")
+    keep_upload = False
     try:
-        print(f"[WORKER] Downloading audio from: {youtube_url}")
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(youtube_url, download=True)
-            video_id = info.get('id')
-            audio_path = f"{output_dir}/{video_id}.m4a"
-
-        print(f"[WORKER] Starting AI Transcription for: {video_id}")
-        result = model.transcribe(audio_path)
-        transcript_text = result['text']
-
-        if os.path.exists(audio_path):
-            os.remove(audio_path)
-
-        print(f"[WORKER] Transcription complete. Chunking and Embedding...")
-
-        # Split text into chunks
-        text_splitter = RecursiveCharacterTextSplitter(chunk_size=500, chunk_overlap=50)
-        chunks = text_splitter.split_text(transcript_text)
-
-        # Save to database
-        save_to_db(video_id, chunks)
-
-        print(f"[WORKER] Successfully stored {len(chunks)} chunks in pgvector.")
-
-        return {
-            "status": "completed",
-            "video_id": video_id,
-            "chunks_saved": len(chunks)
-        }
-
+        with tempfile.TemporaryDirectory(prefix="ave-") as tmp:
+            if upload is None:
+                progress("downloading", 0, video_id=video_id)
+                got = download_youtube(video_id, Path(tmp))
+                title, source = got.title, got.path
+            else:
+                source = upload
+            return ingest(video_id, source, url=url, title=title, force=force, progress=progress)
+    except (PermanentError, AudioError) as e:
+        mark_failed(video_id, str(e))
+        raise                                     # Celery records FAILURE, so callers can see it
     except Exception as e:
-        print(f"[WORKER] Error encountered: {str(e)}")
-        return {"status": "failed", "error": str(e)}
+        if self.request.retries < self.max_retries:
+            keep_upload = True
+            wait = 30 if isinstance(e, Busy) else 5 * 4 ** self.request.retries
+            log.warning("attempt %d for %s failed (%r), retrying in %ds", self.request.retries + 1, video_id, e, wait)
+            raise self.retry(exc=e, countdown=wait) from e
+        mark_failed(video_id, str(e))
+        raise
+    finally:
+        if upload and not keep_upload:
+            upload.unlink(missing_ok=True)

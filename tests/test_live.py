@@ -1,0 +1,167 @@
+"""End-to-end tests against real PostgreSQL + pgvector and the real models. Skipped unless both are available.
+
+    TEST_DATABASE_URL=postgresql://admin:rootpassword@localhost:5432/anomaly_test MODEL_DIR=models pytest
+The database named there is emptied.
+"""
+import asyncio
+import json
+import os
+import time
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+URL = os.getenv("TEST_DATABASE_URL")
+pytestmark = pytest.mark.skipif(not URL, reason="set TEST_DATABASE_URL to run")
+
+
+@pytest.fixture(scope="module")
+def client():
+    os.environ["DATABASE_URL"] = URL
+    os.environ.pop("LLM_API_KEY", None)
+    import psycopg
+
+    from engine.config import settings
+    settings.cache_clear()
+    with psycopg.connect(URL, autocommit=True) as con:
+        con.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+    from fastapi.testclient import TestClient
+
+    import main
+    with TestClient(main.app) as c:
+        yield c
+
+
+def add(video_id, text, url=None):
+    from engine import db
+    from engine.asr import Word
+    from engine.chunking import Chunker
+    from engine.pipeline import _begin, _store_chunks
+    c = Chunker(target=60)
+    ch = c.feed([Word(w, i * 0.5, i * 0.5 + 0.4) for i, w in enumerate(text.split())]) + c.flush()
+    with db.connect() as con:
+        _begin(con, video_id, url, video_id, 100.0)
+        _store_chunks(con, video_id, ch)
+        con.execute("UPDATE videos SET status = 'ready' WHERE id = %s", (video_id,))
+
+
+CATS = "Cats sleep sixteen hours a day. A cat purrs when it is content. Kittens open their eyes after ten days."
+ROCKETS = "The rocket engine burns liquid oxygen and methane. It throttles down before landing on the ship."
+
+
+def counts():
+    from engine import db
+    with db.connect() as con:
+        return con.execute("SELECT (SELECT count(*) FROM chunks), (SELECT count(*) FROM postings), "
+                           "(SELECT coalesce(sum(df), 0) FROM terms)").fetchone()
+
+
+def test_search_filter_and_no_duplicates(client):
+    assert client.post("/search-video", json={"query": "anything"}).json()["matches"] == []
+    add("cats", CATS)
+    add("rockets", ROCKETS, "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    r = client.post("/search-video", json={"query": "how long do cats sleep"}).json()["matches"]
+    assert r[0]["video_id"] == "cats" and "sixteen" in r[0]["text"]
+    r = client.post("/search-video", json={"query": "how long do cats sleep", "video_id": "rockets"}).json()["matches"]
+    assert r and {m["video_id"] for m in r} == {"rockets"}
+    assert "watch?v=dQw4w9WgXcQ&t=" in r[0]["link"]
+    before = counts()
+    add("cats", CATS)                                         # version 1 stored everything twice here
+    assert counts() == before and before[1] == before[2]
+
+
+def test_delete_removes_every_trace(client):
+    add("gone", "Zebras graze quietly beside the river.")
+    assert client.delete("/videos/gone").status_code == 204
+    assert client.delete("/videos/gone").status_code == 404
+    n = counts()
+    assert n[1] == n[2]
+    assert all(m["video_id"] != "gone" for m in client.post("/search-video", json={"query": "zebras"}).json()["matches"])
+
+
+@pytest.mark.parametrize("body,code", [({"query": " "}, 422), ({"query": "x", "top_k": -1}, 422),
+                                       ({"query": "x", "video_id": "missing"}, 404),
+                                       ({"query": "'); DROP TABLE chunks;--"}, 200)])
+def test_bad_input(client, body, code):
+    assert client.post("/search-video", json=body).status_code == code
+
+
+def test_queue_down_fails_fast_and_leaves_no_files(client, monkeypatch, tmp_path):
+    import main
+    from engine import queue
+    monkeypatch.setattr(queue, "_redis", queue.connect("redis://127.0.0.1:1/0"))
+    monkeypatch.setattr(main, "settings", lambda: SimpleNamespace(data_dir=tmp_path, max_upload_mb=1))
+    t = time.perf_counter()
+    assert client.post("/process-youtube", json={"url": "https://youtu.be/dQw4w9WgXcQ"}).status_code == 503
+    assert client.post("/process-file", files={"file": ("a.mp3", b"abc")}).status_code == 503
+    assert time.perf_counter() - t < 2 and not list(tmp_path.iterdir())
+    assert client.post("/process-file", files={"file": ("a.mp3", b"x" * (2 << 20))}).status_code == 413
+
+
+def test_answers_without_a_key_fall_back_to_passages(client):
+    r = client.post("/ask-video", json={"query": "what does the rocket burn?"}).json()
+    assert r["answer"] is None and "methane" in r["sources"][0]["text"]
+
+
+def test_slow_model_does_not_block_other_requests(client):
+    import httpx
+
+    import main
+
+    async def go():
+        class Slow:
+            ready = True
+
+            async def stream(self, *_):
+                await asyncio.sleep(1.0)
+                yield "Methane [1]."
+        app = main.app
+        real, app.state.answerer = app.state.answerer, Slow()
+        from engine import db
+        pool, app.state.db = app.state.db, await db.pool()
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+                ask = asyncio.create_task(c.post("/ask-video", json={"query": "rocket fuel", "rerank": False}))
+                await asyncio.sleep(0.3)
+                t = time.perf_counter()
+                assert (await c.get("/health")).status_code == 200
+                waited = time.perf_counter() - t
+                r = (await ask).json()
+        finally:
+            await app.state.db.close()
+            app.state.answerer, app.state.db = real, pool
+        return waited, r
+    waited, r = asyncio.run(go())
+    assert waited < 0.3 and r["answer"] == "Methane [1]." and r["cited"] == [1]
+
+
+def test_worker_reports_failure_and_never_touches_other_files(client, tmp_path):
+    import worker
+    from engine.sources import PermanentError
+    victim = tmp_path / "keep.txt"
+    victim.write_text("x")
+    with pytest.raises(PermanentError):
+        worker.ingest_task.apply(args=["v", None, "t", str(victim)], throw=True)
+    assert victim.exists()
+
+
+def test_whole_pipeline_on_generated_audio(client, tmp_path):
+    """A steady tone with one burst of noise: no speech, one anomaly, and it is searchable state in the database."""
+    import wave
+
+    from engine.audio import SR
+    from engine.pipeline import ingest
+    rng = np.random.default_rng(0)
+    t = np.arange(120 * SR) / SR
+    x = 0.05 * np.sin(2 * np.pi * 220 * t) + rng.normal(0, 0.002, len(t))
+    x[60 * SR: 62 * SR] += rng.normal(0, 0.2, 2 * SR)
+    p = tmp_path / "t.wav"
+    with wave.open(str(p), "wb") as w:
+        w.setparams((1, 2, SR, 0, "NONE", ""))
+        w.writeframes((np.clip(x, -1, 1) * 32767).astype("<i2").tobytes())
+    out = ingest("tone", p, url=None, title="tone")
+    assert out["status"] == "completed" and ingest("tone", p, url=None, title="tone")["note"] == "already indexed"
+    found = client.get("/videos/tone/anomalies").json()["anomalies"]
+    assert any(a["start"] <= 61 <= a["end"] for a in found), json.dumps(found)
+    assert SimpleNamespace(**client.get("/stats").json()).videos >= 1

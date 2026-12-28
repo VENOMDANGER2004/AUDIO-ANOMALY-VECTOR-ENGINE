@@ -1,204 +1,283 @@
+"""Audio Anomaly Vector Engine - HTTP API.   Run:  uvicorn main:app   (or: python main.py)"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import shutil
+import tempfile
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from pathlib import Path
+from typing import Annotated
+
 import asyncpg
-import os
-from dotenv import load_dotenv
-load_dotenv()
-from worker import download_and_transcribe_task
-from sentence_transformers import SentenceTransformer
-from groq import Groq
+from celery.result import AsyncResult
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field, StringConstraints
+from redis.exceptions import RedisError
 
-# Load the SentenceTransformer model for searching
-print("[API] Loading SentenceTransformer model (all-MiniLM-L6-v2)...")
-search_model = SentenceTransformer('all-MiniLM-L6-v2')
+from engine import __version__, db
+from engine.answer import Answerer, cited
+from engine.config import settings
+from engine.embed import embedder, reranker
+from engine.queue import INGEST, celery_app, check_queue
+from engine.search import link, search
+from engine.soundsearch import find_sounds
+from engine.sources import watch_url, youtube_id
 
-# Database connection pool reference
-db_pool = None
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("engine.api")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # --- Startup Logic ---
-    global db_pool
-    DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://admin:rootpassword@localhost:5432/anomaly_engine")
-
-    try:
-        db_pool = await asyncpg.create_pool(DATABASE_URL)
-        print("Database connection pool established.")
-    except Exception as e:
-        print(f"Failed to connect to the database: {e}")
-
-    yield  # The API runs while suspended here
-
-    # --- Shutdown Logic ---
-    if db_pool:
-        await db_pool.close()
-    print("Database connection pool closed.")
+    await asyncio.to_thread(db.migrate)
+    app.state.db = await db.pool()
+    app.state.answerer = Answerer()
+    await asyncio.gather(asyncio.to_thread(embedder), asyncio.to_thread(reranker))   # first request is fast too
+    if not app.state.answerer.ready:
+        log.warning("LLM_API_KEY is not set: /ask-video will return the matching passages without a written answer")
+    yield
+    await app.state.answerer.close()
+    await app.state.db.close()
 
 
-app = FastAPI(title="Anomaly Vector Engine API", lifespan=lifespan)
+app = FastAPI(title="Audio Anomaly Vector Engine", version=__version__, lifespan=lifespan)
 
 
-# --- Models ---
+@app.exception_handler(asyncpg.PostgresConnectionError)
+@app.exception_handler(RedisError)
+@app.exception_handler(OSError)
+async def unavailable(_: Request, exc: Exception) -> JSONResponse:
+    log.error("dependency unavailable: %r", exc)
+    return JSONResponse({"detail": "A backing service is unavailable, try again shortly."}, status_code=503)
+
+
+def pool(request: Request) -> asyncpg.Pool:
+    return request.app.state.db
+
+
+Pool = Annotated[asyncpg.Pool, Depends(pool)]
+QueryText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+TopK = Annotated[int, Field(ge=1, le=20)]
+
+
 class YouTubeRequest(BaseModel):
-    url: str
+    url: str = Field(max_length=2048)
+    force: bool = Field(False, description="Index again even if this video is already stored")
 
 
 class SearchRequest(BaseModel):
-    query: str
-    video_id: str = None  # Optional
-    top_k: int = 3
+    query: QueryText
+    video_id: str | None = Field(None, description="Only search this video")
+    top_k: TopK = 5
+    rerank: bool = Field(True, description="Read the top 15 candidates with a cross-encoder: better order, slower")
 
 
-# --- Routes ---
+class AskRequest(SearchRequest):
+    stream: bool = Field(False, description="Send the answer as server-sent events while it is written")
+
+
+class SoundRequest(BaseModel):
+    query: QueryText
+    video_id: str | None = None
+    top_k: TopK = 5
+
+
+async def video_or_404(p: asyncpg.Pool, video_id: str) -> asyncpg.Record:
+    row = await p.fetchrow("SELECT * FROM videos WHERE id = $1", video_id)
+    if row is None:
+        raise HTTPException(404, "No such video. Index it first.")
+    return row
+
+
+# ---------------------------------------------------------------- service
 @app.get("/health")
-async def health_check():
-    """Basic endpoint to check if the API is awake."""
-    return {"status": "operational", "service": "Vector Engine API"}
+async def health(p: Pool):
+    """Is the API up, and can it reach the database?"""
+    await p.fetchval("SELECT 1")
+    return {"status": "operational", "service": "Audio Anomaly Vector Engine", "version": __version__}
 
 
 @app.get("/stats")
-async def check_database_size():
-    """Diagnostic route: Returns the total number of text chunks currently stored in pgvector."""
-    if not db_pool:
-        raise HTTPException(status_code=500, detail="Database pool not initialized")
+async def stats(p: Pool):
+    row = await p.fetchrow("""
+        SELECT (SELECT count(*) FROM videos WHERE status = 'ready') AS videos,
+               (SELECT count(*) FROM chunks) AS total_chunks_in_db,
+               (SELECT count(*) FROM anomalies) AS anomalies,
+               (SELECT coalesce(sum(duration_s), 0) / 3600 FROM videos WHERE status = 'ready') AS hours_of_audio""")
+    return {**row, "hours_of_audio": round(row["hours_of_audio"], 2)}
 
-    async with db_pool.acquire() as conn:
+
+# ---------------------------------------------------------------- ingestion
+def enqueue(video_id: str, url: str | None, title: str, path: str | None, force: bool) -> JSONResponse:
+    check_queue()
+    task = celery_app.send_task(INGEST, args=[video_id, url, title, path, force])
+    return JSONResponse(status_code=202, headers={"Location": f"/tasks/{task.id}"}, content={
+        "status": "processing", "task_id": task.id, "video_id": video_id, "status_url": f"/tasks/{task.id}"})
+
+
+async def already_indexed(p: asyncpg.Pool, video_id: str, force: bool) -> bool:
+    return not force and await p.fetchval("SELECT status = 'ready' FROM videos WHERE id = $1", video_id) is True
+
+
+@app.post("/process-youtube", status_code=202)
+async def process_youtube(body: YouTubeRequest, p: Pool):
+    """Queue a YouTube video. Returns at once; follow `status_url`. Text is searchable while it is still running."""
+    try:
+        vid = youtube_id(body.url)
+    except ValueError as e:
+        raise HTTPException(422, "Send a link to one YouTube video, for example "
+                                 "https://www.youtube.com/watch?v=<id>") from e
+    if await already_indexed(p, vid, body.force):
+        return JSONResponse({"status": "ready", "video_id": vid, "message": "Already indexed."})
+    return await asyncio.to_thread(enqueue, vid, watch_url(vid), "", None, body.force)
+
+
+def _store(upload: UploadFile) -> tuple[str, Path]:
+    limit, size, digest = settings().max_upload_mb << 20, 0, hashlib.sha256()
+    folder = settings().data_dir.resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
         try:
-            count = await conn.fetchval("SELECT COUNT(*) FROM youtube_chunks;")
-            return {"total_chunks_in_db": count}
-        except Exception as e:
-            return {"error": str(e), "message": "The youtube_chunks table might not exist yet."}
+            while block := upload.file.read(1 << 20):
+                size += len(block)
+                if size > limit:
+                    raise HTTPException(413, f"File is larger than {settings().max_upload_mb} MB")
+                digest.update(block)
+                f.write(block)
+            if not size:
+                raise HTTPException(422, "The file is empty")
+        except BaseException:
+            Path(f.name).unlink(missing_ok=True)
+            raise
+    vid = f"file-{digest.hexdigest()[:16]}"           # same content, same ID: uploads de-duplicate themselves
+    return vid, Path(shutil.move(f.name, folder / f"{Path(f.name).name}.{vid}"))
 
 
-@app.post("/process-youtube")
-async def process_youtube_video(request: YouTubeRequest):
-    """
-    Accepts a YouTube URL, drops a download task into the Redis queue,
-    and instantly returns a 202 response.
-    """
-    task = download_and_transcribe_task.delay(request.url)
-
-    return {
-        "status": "processing",
-        "task_id": task.id,
-        "url": request.url,
-        "message": "Video added to the ingestion queue. Check Celery worker terminal for progress."
-    }
+@app.post("/process-file", status_code=202)
+async def process_file(p: Pool, file: Annotated[UploadFile, File()], force: bool = False):
+    """Queue your own recording (any audio or video format ffmpeg reads)."""
+    vid, path = await asyncio.to_thread(_store, file)
+    if await already_indexed(p, vid, force):
+        path.unlink(missing_ok=True)
+        return JSONResponse({"status": "ready", "video_id": vid, "message": "Already indexed."})
+    try:
+        return await asyncio.to_thread(enqueue, vid, None, (file.filename or vid)[:200], str(path), force)
+    except BaseException:
+        path.unlink(missing_ok=True)                  # nobody will ever pick it up
+        raise
 
 
+@app.get("/tasks/{task_id}")
+async def task_status(task_id: str):
+    """PENDING (queued or unknown), PROGRESS with stage and percent, SUCCESS with a summary, or FAILURE."""
+    def read() -> dict:
+        r = AsyncResult(task_id, app=celery_app)
+        out: dict = {"task_id": task_id, "state": r.state}
+        if r.state == "PROGRESS":
+            out.update(r.info)
+        elif r.state == "SUCCESS":
+            out["result"] = r.result
+        elif r.state in ("FAILURE", "RETRY"):
+            out["error"] = str(r.result)
+        return out
+    return await asyncio.to_thread(read)
+
+
+@app.get("/videos")
+async def list_videos(p: Pool, limit: Annotated[int, Query(ge=1, le=200)] = 50):
+    rows = await p.fetch("SELECT id, title, url, duration_s, status, error, created_at FROM videos "
+                         "ORDER BY created_at DESC LIMIT $1", limit)
+    return {"videos": [dict(r) for r in rows]}
+
+
+@app.delete("/videos/{video_id}", status_code=204)
+async def delete_video(video_id: str, p: Pool):
+    async with p.acquire() as con, con.transaction():
+        await con.execute("SELECT forget_terms($1)", video_id)
+        if await con.execute("DELETE FROM videos WHERE id = $1", video_id) == "DELETE 0":
+            raise HTTPException(404, "No such video")
+
+
+# ---------------------------------------------------------------- what was said
 @app.post("/search-video")
-async def search_video_content(request: SearchRequest):
-    """
-    Converts a natural language query into a vector and
-    finds the most relevant chunks in the PostgreSQL database.
-    """
-    if not db_pool:
-        raise HTTPException(status_code=500, detail="Database connection lost.")
-
-    # 1. Vectorize the user's query
-    query_vector = search_model.encode(request.query).tolist()
-
-    # 2. Convert to string to safely pass to asyncpg
-    query_vector_str = str(query_vector)
-
-    async with db_pool.acquire() as conn:
-        # We explicitly cast $1::vector so PostgreSQL handles the math properly
-        search_query = """
-                       SELECT text_content, video_id, 1 - (embedding <=> $1::vector) as similarity
-                       FROM youtube_chunks
-                       ORDER BY embedding <=> $1::vector
-                           LIMIT $2;
-                       """
-        try:
-            results = await conn.fetch(search_query, query_vector_str, request.top_k)
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Database query failed: {str(e)}")
-
-    if not results:
-        return {"message": "No relevant content found. The database table is likely empty."}
-
-    # 3. Format the successful response
-    formatted_results = [
-        {"text": r['text_content'], "score": round(r['similarity'], 4), "video_id": r['video_id']}
-        for r in results
-    ]
-
-    return {
-        "query": request.query,
-        "matches": formatted_results
-    }
-
-
-llm_client = Groq(api_key=os.getenv("YOUR_API_KEY"))
-
-
-class AskRequest(BaseModel):
-    query: str
-    video_id: str = None
-    top_k: int = 3
+async def search_video(body: SearchRequest, p: Pool):
+    """Find passages by meaning and by exact words, each with the second it starts."""
+    if body.video_id:
+        await video_or_404(p, body.video_id)
+    hits, ms = await search(p, body.query, video_id=body.video_id, top_k=body.top_k, rerank=body.rerank)
+    return {"query": body.query, "matches": [h.public() for h in hits], "timings_ms": ms}
 
 
 @app.post("/ask-video")
-async def ask_video_question(request: AskRequest):
-    """
-    1. Retrieves the closest chunks from pgvector.
-    2. Passes those chunks to Llama-3 to generate a human-like answer.
-    """
-    if not db_pool:
-        raise HTTPException(status_code=500, detail="Database connection lost.")
+async def ask_video(body: AskRequest, request: Request, p: Pool):
+    """Answer from the recordings only, with numbered sources that link to the exact moment."""
+    if body.video_id:
+        await video_or_404(p, body.video_id)
+    hits, ms = await search(p, body.query, video_id=body.video_id, top_k=body.top_k, rerank=body.rerank)
+    sources = [{"n": n, **h.public()} for n, h in enumerate(hits, 1)]
+    base = {"query": body.query, "sources": sources, "sources_used": len(sources), "timings_ms": ms}
+    answerer: Answerer = request.app.state.answerer
+    if not hits:
+        return {**base, "answer": "Nothing has been indexed yet."}
+    if not answerer.ready:
+        return {**base, "answer": None, "note": "Set LLM_API_KEY to get a written answer. These passages match best."}
+    events = [_event(r) for r in await p.fetch(
+        "SELECT * FROM anomalies WHERE video_id = ANY($1) ORDER BY q_value, start_s LIMIT 100",
+        list({h.video_id for h in hits}))]
 
-    # --- 1. RETRIEVAL (The exact same math as your search endpoint) ---
-    query_vector = search_model.encode(request.query).tolist()
-
-    async with db_pool.acquire() as conn:
-        search_query = """
-                       SELECT text_content, 1 - (embedding <=> $1::vector) as similarity
-                       FROM youtube_chunks
-                       ORDER BY embedding <=> $1::vector
-                           LIMIT $2; \
-                       """
-        results = await conn.fetch(search_query, str(query_vector), request.top_k)
-
-    if not results:
-        return {"answer": "I don't have any video data in my database yet."}
-
-    # --- 2. AUGMENTATION (Building the prompt) ---
-    # Combine all the text chunks we found into one big string
-    context_text = "\n\n".join([f"Chunk: {r['text_content']}" for r in results])
-
-    # This is the "Agentic" instruction. We strictly confine the AI to the video data.
-    system_prompt = """
-    You are an intelligent video analysis agent. Answer the user's question based ONLY on the provided video transcripts. 
-    If the answer is not contained in the text, say 'The video doesn't explicitly mention this.' 
-    Do not make up outside information. Be concise and conversational.
-    """
-
-    user_prompt = f"Video Context:\n{context_text}\n\nUser Question: {request.query}"
-
-    # --- 3. GENERATION (Talking to Llama 3) ---
+    if body.stream:
+        async def sse():
+            def msg(event: str, data) -> str:
+                return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+            yield msg("sources", sources)
+            text = ""
+            try:
+                async for piece in answerer.stream(body.query, hits, events):
+                    text += piece
+                    yield msg("token", piece)
+                yield msg("done", {"cited": cited(text, len(hits)), "timings_ms": ms})
+            except Exception:                                            # headers are gone: report in-stream
+                log.exception("LLM stream failed")
+                yield msg("error", "The language model could not be reached.")
+        return StreamingResponse(sse(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
     try:
-        chat_completion = llm_client.chat.completions.create(
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
-            ],
-            model="llama-3.1-8b-instant",  # Groq's insanely fast Llama 3 model
-        )
-
-        final_answer = chat_completion.choices[0].message.content
-
+        text = "".join([piece async for piece in answerer.stream(body.query, hits, events)])
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"LLM Generation failed: {str(e)}")
+        log.exception("LLM call failed")
+        raise HTTPException(502, "The language model could not be reached.") from e
+    return {**base, "answer": text, "cited": cited(text, len(hits))}
 
-    return {
-        "query": request.query,
-        "answer": final_answer,
-        "sources_used": len(results)
-    }
+
+# ---------------------------------------------------------------- what was heard, and what does not belong
+def _event(r: asyncpg.Record) -> dict:
+    return {"video_id": r["video_id"], "start": round(r["start_s"], 1), "end": round(r["end_s"], 1),
+            "channel": r["channel"], "label": r["label"], "p_value": r["p_value"], "q_value": r["q_value"],
+            "details": json.loads(r["details"])}
+
+
+@app.get("/videos/{video_id}/anomalies")
+async def anomalies(video_id: str, p: Pool):
+    """Moments that do not belong in this recording, most certain first."""
+    v = await video_or_404(p, video_id)
+    rows = await p.fetch("SELECT * FROM anomalies WHERE video_id = $1 ORDER BY q_value, p_value, start_s", video_id)
+    return {"video_id": video_id, "status": v["status"], "target_false_alarm_share": settings().fdr,
+            "anomalies": [{**_event(r), "link": link(v["url"], r["start_s"])} for r in rows]}
+
+
+@app.post("/search-sound")
+async def search_sound(body: SoundRequest, p: Pool):
+    """Find moments by how they sound: "glass breaking", "crowd laughing", "phone ringing"."""
+    if body.video_id:
+        await video_or_404(p, body.video_id)
+    return {"query": body.query, **await find_sounds(p, body.query, body.video_id, body.top_k)}
+
 
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("main:app", host="127.0.0.1", port=8000)
