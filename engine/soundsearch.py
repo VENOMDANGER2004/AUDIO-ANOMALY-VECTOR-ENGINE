@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterable, Mapping
 from functools import lru_cache
 
 import asyncpg
 import numpy as np
 from pgvector import HalfVector
 
-from .audio import HOP_S, WIN_S
+from .audio import WIN_S
 from .embed import embedder
 from .search import link
 from .sound import labels
@@ -30,24 +31,29 @@ def label_weights(query: str) -> np.ndarray:
     return w / w.sum()
 
 
+def _join(rows: Iterable[Mapping], top_k: int) -> list[dict]:
+    """Windows that touch or overlap are one moment, scored by its best window."""
+    moments: list[dict] = []
+    for r in sorted(rows, key=lambda r: (r["video_id"], r["start_s"])):
+        last = moments[-1] if moments else None
+        if last and last["video_id"] == r["video_id"] and r["start_s"] <= last["end"]:
+            last["end"] = r["start_s"] + WIN_S
+            last["score"] = max(last["score"], round(r["score"], 4))
+        else:
+            moments.append({"video_id": r["video_id"], "title": r["title"], "url": r["url"], "start": r["start_s"],
+                            "end": r["start_s"] + WIN_S, "score": round(r["score"], 4)})
+    return sorted(moments, key=lambda m: -m["score"])[:top_k]
+
+
 async def find_sounds(pool: asyncpg.Pool, query: str, video_id: str | None, top_k: int) -> dict:
     w = await asyncio.to_thread(label_weights, query)
     where = "WHERE s.video_id = $3" if video_id else ""
-    args = [HalfVector(w), top_k * 8] + ([video_id] if video_id else [])
+    args = [HalfVector(w), top_k * 20] + ([video_id] if video_id else [])
     rows = await pool.fetch(f"""
         SELECT s.video_id, s.start_s, -(s.probs <#> $1) AS score, v.title, v.url
         FROM sounds s JOIN videos v ON v.id = s.video_id {where}
         ORDER BY s.probs <#> $1 LIMIT $2""", *args)
-    moments: list[dict] = []
-    for r in rows:                                               # neighbouring windows are one moment
-        near = next((m for m in moments if m["video_id"] == r["video_id"]
-                     and m["start"] - 1.5 * HOP_S <= r["start_s"] <= m["end"]), None)
-        if near:
-            near["start"] = min(near["start"], r["start_s"])
-            near["end"] = max(near["end"], r["start_s"] + WIN_S)
-        elif len(moments) < top_k:
-            moments.append({"video_id": r["video_id"], "title": r["title"], "url": r["url"], "start": r["start_s"],
-                            "end": r["start_s"] + WIN_S, "score": round(r["score"], 4)})
+    moments = _join(rows, top_k)
     for m in moments:
         m["link"] = link(m.pop("url"), m["start"])
     best = np.argsort(-w)[:TOP_LABELS]

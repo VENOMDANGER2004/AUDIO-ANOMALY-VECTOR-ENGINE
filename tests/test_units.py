@@ -112,6 +112,15 @@ def test_small_helpers():
     assert link(None, 3) is None
 
 
+def test_overlapping_sound_windows_become_one_moment():
+    from engine.soundsearch import _join
+    rows = [{"video_id": v, "title": "", "url": None, "start_s": float(s), "score": x} for v, s, x in
+            [("a", 14, .9), ("a", 10, .8), ("a", 12, .7), ("a", 11, .6), ("b", 12, .5), ("a", 13, .4), ("a", 40, .95)]]
+    got = _join(rows, 5)
+    assert [(m["video_id"], m["start"], m["end"], m["score"]) for m in got] == [
+        ("a", 40, 42, .95), ("a", 10, 16, .9), ("b", 12, 14, .5)]
+
+
 # ---------------------------------------------------------------- anomaly statistics
 def test_beyond_elsewhere_ignores_what_happens_often():
     x = np.zeros((100, 2), np.float32)

@@ -12,8 +12,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", populate_by_name=True, env_ignore_empty=True)
 
-    database_url: str = "postgresql://admin:rootpassword@localhost:5432/anomaly_engine"
-    redis_url: str = "redis://localhost:6379/0"
+    # 127.0.0.1, not localhost: Windows tries IPv6 first for localhost and can lose about 2 s per connection.
+    database_url: str = "postgresql://admin:rootpassword@127.0.0.1:5432/anomaly_engine"
+    redis_url: str = "redis://127.0.0.1:6379/0"
 
     # Any OpenAI-compatible endpoint works (Groq, OpenAI, vLLM, Ollama ...).
     # YOUR_API_KEY is the name version 1 used; it still works.
