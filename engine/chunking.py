@@ -5,8 +5,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from .asr import Word
+from .lang import CLOSERS, SENTENCE_END, unspaced, weight
 
-TARGET_CHARS = 500
+TARGET_CHARS = 500       # Latin characters; a Chinese or Japanese character counts as three
 PAUSE_S = 1.2            # a pause this long ends a sentence even without punctuation
 
 
@@ -31,12 +32,17 @@ class Chunker:
 
     @staticmethod
     def _len(sents: Iterable[list[Word]]) -> int:
-        return sum(len(w.text) + 1 for s in sents for w in s)
+        return sum(weight(w.text[0]) * len(w.text) if w.glue or unspaced(w.text[0]) else len(w.text) + 1
+                   for s in sents for w in s)
+
+    @staticmethod
+    def _join(words: list[Word]) -> str:
+        return "".join(w.text if w.glue or not i else " " + w.text for i, w in enumerate(words))
 
     def _emit(self) -> Chunk:
         parts, marks, offset = [], [], 0
         for s in self._buf:
-            parts.append(" ".join(w.text for w in s))
+            parts.append(self._join(s))
             marks.append((offset, round(s[0].start, 2)))
             offset += len(parts[-1]) + 1
         c = Chunk(self._seq, self._buf[0][0].start, self._buf[-1][-1].end, " ".join(parts), marks)
@@ -66,7 +72,7 @@ class Chunker:
             if self._sent and w.start - self._sent[-1].end > PAUSE_S:
                 out += self._close_sentence()
             self._sent.append(w)
-            if (w.text.endswith((".", "?", "!")) and len(self._sent) > 1) or self._len([self._sent]) >= self._target:
+            if (w.text.rstrip(CLOSERS).endswith(SENTENCE_END) and len(self._sent) > 1) or self._len([self._sent]) >= self._target:
                 out += self._close_sentence()
         return out
 

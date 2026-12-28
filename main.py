@@ -16,16 +16,18 @@ from celery.result import AsyncResult
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from openai import AuthenticationError, PermissionDeniedError, RateLimitError
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 from redis.exceptions import RedisError
 
 from engine import __version__, db
 from engine.answer import Answerer, cited
 from engine.config import settings
 from engine.embed import embedder, reranker
+from engine.lang import NAMES
+from engine.pipeline import refresh_vectors
 from engine.queue import INGEST, celery_app, check_queue
 from engine.search import SURE, link, search, whole_recording
-from engine.soundsearch import find_sounds, heard
+from engine.soundsearch import find_sounds, heard, unsure
 from engine.sources import watch_url, youtube_id
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -38,6 +40,7 @@ async def lifespan(app: FastAPI):
     app.state.db = await db.pool()
     app.state.answerer = Answerer()
     await asyncio.gather(asyncio.to_thread(embedder), asyncio.to_thread(reranker))   # first request is fast too
+    await asyncio.to_thread(refresh_vectors)
     if not app.state.answerer.ready:
         log.warning("LLM_API_KEY is not set: /ask-video will return the matching passages without a written answer")
     yield
@@ -65,9 +68,19 @@ QueryText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1
 TopK = Annotated[int, Field(ge=1, le=20)]
 
 
+def known_language(code: str | None) -> str | None:
+    if code is not None and code not in NAMES:
+        raise ValueError(f"unknown language code; use one of {', '.join(NAMES)}")
+    return code
+
+
+Language = Annotated[str | None, AfterValidator(known_language)]
+
+
 class YouTubeRequest(BaseModel):
     url: str = Field(max_length=2048)
     force: bool = Field(False, description="Index again even if this video is already stored")
+    language: Language = Field(None, description="Spoken language, such as hi or pa. Detected automatically if left out")
 
 
 class SearchRequest(BaseModel):
@@ -113,9 +126,10 @@ async def stats(p: Pool):
 
 
 # ---------------------------------------------------------------- ingestion
-def enqueue(video_id: str, url: str | None, title: str, path: str | None, force: bool) -> JSONResponse:
+def enqueue(video_id: str, url: str | None, title: str, path: str | None, force: bool,
+            language: str | None) -> JSONResponse:
     check_queue()
-    task = celery_app.send_task(INGEST, args=[video_id, url, title, path, force])
+    task = celery_app.send_task(INGEST, args=[video_id, url, title, path, force, language])
     return JSONResponse(status_code=202, headers={"Location": f"/tasks/{task.id}"}, content={
         "status": "processing", "task_id": task.id, "video_id": video_id, "status_url": f"/tasks/{task.id}"})
 
@@ -134,7 +148,7 @@ async def process_youtube(body: YouTubeRequest, p: Pool):
                                  "https://www.youtube.com/watch?v=<id>") from e
     if await already_indexed(p, vid, body.force):
         return JSONResponse({"status": "ready", "video_id": vid, "message": "Already indexed."})
-    return await asyncio.to_thread(enqueue, vid, watch_url(vid), "", None, body.force)
+    return await asyncio.to_thread(enqueue, vid, watch_url(vid), "", None, body.force, body.language)
 
 
 def _store(upload: UploadFile) -> tuple[str, Path]:
@@ -159,14 +173,14 @@ def _store(upload: UploadFile) -> tuple[str, Path]:
 
 
 @app.post("/process-file", status_code=202)
-async def process_file(p: Pool, file: Annotated[UploadFile, File()], force: bool = False):
+async def process_file(p: Pool, file: Annotated[UploadFile, File()], force: bool = False, language: Language = None):
     """Queue your own recording (any audio or video format ffmpeg reads)."""
     vid, path = await asyncio.to_thread(_store, file)
     if await already_indexed(p, vid, force):
         path.unlink(missing_ok=True)
         return JSONResponse({"status": "ready", "video_id": vid, "message": "Already indexed."})
     try:
-        return await asyncio.to_thread(enqueue, vid, None, (file.filename or vid)[:200], str(path), force)
+        return await asyncio.to_thread(enqueue, vid, None, (file.filename or vid)[:200], str(path), force, language)
     except BaseException:
         path.unlink(missing_ok=True)                  # nobody will ever pick it up
         raise
@@ -190,7 +204,7 @@ async def task_status(task_id: str):
 
 @app.get("/videos")
 async def list_videos(p: Pool, limit: Annotated[int, Query(ge=1, le=200)] = 50):
-    rows = await p.fetch("SELECT id, title, url, duration_s, status, error, created_at FROM videos "
+    rows = await p.fetch("SELECT id, title, url, language, duration_s, status, error, created_at FROM videos "
                          "ORDER BY created_at DESC LIMIT $1", limit)
     return {"videos": [dict(r) for r in rows]}
 
@@ -296,11 +310,15 @@ async def anomalies(video_id: str, p: Pool):
 
 
 @app.post("/search-sound")
-async def search_sound(body: SoundRequest, p: Pool):
-    """Find moments by how they sound: "glass breaking", "crowd laughing", "phone ringing"."""
+async def search_sound(body: SoundRequest, request: Request, p: Pool):
+    """Find moments by how they sound: "glass breaking", "crowd laughing", "phone ringing", in any language."""
     if body.video_id:
         await video_or_404(p, body.video_id)
-    return {"query": body.query, **await find_sounds(p, body.query, body.video_id, body.top_k)}
+    english = None
+    if await asyncio.to_thread(unsure, body.query):
+        english = await request.app.state.answerer.english_sound(body.query)
+    found = await find_sounds(p, english or body.query, body.video_id, body.top_k)
+    return {"query": body.query, **({"understood_as": english} if english else {}), **found}
 
 
 if __name__ == "__main__":

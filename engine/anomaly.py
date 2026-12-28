@@ -85,14 +85,16 @@ def signal_score(excess: np.ndarray) -> np.ndarray:
     return np.sqrt((excess ** 2).sum(1))
 
 
-def topic_score(vecs: np.ndarray, k: int = 3, guard: int = 2) -> np.ndarray:
+def topic_score(vecs: np.ndarray, k: int = 8, guard: int = 2) -> np.ndarray:
     """1 - similarity to the most related passages elsewhere, relative to what is usual in this recording."""
     sim = vecs @ vecs.T
     i = np.arange(len(vecs))
     sim[np.abs(i[:, None] - i[None]) <= guard] = -1.0
+    k = max(1, min(k, len(vecs) - 2 * guard - 1))
     d = 1.0 - np.sort(sim, axis=1)[:, -k:].mean(1)
     d -= np.median(d)
-    return _echo(d, -1.0)
+    spread = max(1.4826 * float(np.median(np.abs(d))), 1e-3)
+    return _echo(d / spread ** 0.25, -1.0)            # recordings that wander a lot by nature get a little more room
 
 
 # ---------------------------------------------------------------- calibration

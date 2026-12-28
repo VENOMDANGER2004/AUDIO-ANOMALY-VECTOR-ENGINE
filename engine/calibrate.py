@@ -25,7 +25,7 @@ from .anomaly import (
     sound_score,
     topic_score,
 )
-from .asr import recogniser, speech_segments
+from .asr import identify, recogniser, speech_segments
 from .audio import decode, signal_features
 from .chunking import Chunker
 from .config import settings
@@ -51,7 +51,9 @@ def main() -> None:
         scores["signal"].append(signal_score(signal_excess(signal_features(audio))))
         if not args.skip_topic:
             c = Chunker()
-            chunks = [x for _, ws in recogniser().transcribe(audio, speech_segments(audio)) for x in c.feed(ws)]
+            segments = list(speech_segments(audio))
+            lang = identify(audio, segments[:4])
+            chunks = [x for _, ws in recogniser(lang).transcribe(audio, segments, lang) for x in c.feed(ws)]
             chunks += c.flush()
             if len(chunks) >= MIN_CHUNKS:
                 scores["topic"].append(topic_score(embedder().encode([x.text for x in chunks])))

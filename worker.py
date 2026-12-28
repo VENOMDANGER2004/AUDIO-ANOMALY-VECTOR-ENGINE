@@ -33,7 +33,8 @@ def warm(**_) -> None:
 
 
 @celery_app.task(name=INGEST, bind=True, max_retries=3)
-def ingest_task(self, video_id: str, url: str | None, title: str, path: str | None, force: bool = False) -> dict:
+def ingest_task(self, video_id: str, url: str | None, title: str, path: str | None, force: bool = False,
+                language: str | None = None) -> dict:
     def progress(stage: str, percent: float, **more) -> None:
         self.update_state(state="PROGRESS", meta={"stage": stage, "percent": round(percent), **more})
 
@@ -49,7 +50,8 @@ def ingest_task(self, video_id: str, url: str | None, title: str, path: str | No
                 title, source = got.title, got.path
             else:
                 source = upload
-            return ingest(video_id, source, url=url, title=title, force=force, progress=progress)
+            return ingest(video_id, source, url=url, title=title, force=force, language=language,
+                          progress=progress)
     except (PermanentError, AudioError) as e:
         mark_failed(video_id, str(e))
         raise                                     # Celery records FAILURE, so callers can see it

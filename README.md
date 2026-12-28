@@ -5,7 +5,8 @@ Index a YouTube video or your own recording, then:
 - **search what was said**, by meaning and by exact words, and jump to the sentence;
 - **search what was heard**: "glass breaking", "siren", "crowd laughing";
 - **see what does not belong**: unexpected sounds, audio faults and off-topic passages, flagged at a false-alarm rate you choose;
-- **ask questions** and get answers that cite the exact moment.
+- **ask questions** and get answers that cite the exact moment;
+- do all of this **in 53 languages**, and ask in one language about a recording in another.
 
 Everything except the final written answer runs locally on a CPU. No PyTorch, no GPU.
 
@@ -19,14 +20,14 @@ Measured on 2 CPU cores (Intel Xeon 2.8 GHz). "Version 1" is this project before
 
 | | Version 1 | This version |
 |---|---|---|
-| Right passage ranked first, transcripts with 23% word errors | 39.0% | **70.7%** |
-| Right passage in the top 5 | 65.3% | **86.5%** |
-| Right passage ranked first, transcripts with 54% word errors | 20.7% | **50.1%** |
+| Right passage ranked first, transcripts with 23% word errors | 39.0% | **71.4%** |
+| Right passage in the top 5 | 65.3% | **87.8%** |
+| Right passage ranked first, transcripts with 54% word errors | 20.7% | **50.3%** |
 | Word error rate, clean speech from 58 speakers | 6.2% | **1.0%** |
 | Word error rate, speech with loud background noise (0 dB) | 19.4% | **4.6%** |
-| 10-minute recording: first text searchable after | 112 s | **8 s** |
-| 10-minute recording: fully processed after | 112 s | **71 s**, with sounds and anomalies |
-| Search over 48,000 passages, median | 120 ms | **15 ms** fast mode, 167 ms best mode |
+| 10-minute recording: first text searchable after | 94 s | **8 s** |
+| 10-minute recording: fully processed after | 94 s | **60 s**, with sounds and anomalies |
+| Search over 48,000 passages, median | 119 ms | **15 ms** fast mode, 155 ms best mode |
 | Anomaly detection | none | see below |
 
 **Anomaly detection**, on 20 held-out recordings with 120 planted anomalies and one hour of clean audio:
@@ -38,11 +39,30 @@ Measured on 2 CPU cores (Intel Xeon 2.8 GHz). "Version 1" is this project before
 | Distance to neighbours, same audio model, 10% | 8 / 80 | 2 / 40 | 50% | 5 |
 | Loudness threshold | 8 / 80 | 28 / 40 | 13% | 212 |
 
-Off-topic passages: 129 of 160 planted ones found, 86% of flagged passages right.
+Off-topic passages: 117 of 160 planted ones found, 91% of flagged passages right.
+
+**Languages.** How often the right passage is in the top 5, in a library where half the articles are in English:
+
+| Language | Question and passage in it | English question, passage in it | Question in it, English passage |
+|---|---|---|---|
+| Hindi | 99% | 92% | 87% |
+| Spanish | 97% | 96% | 94% |
+| German | 97% | 93% | 96% |
+| Romanian | 98% | 93% | 94% |
+| Russian | 98% | 93% | 91% |
+| Arabic | 97% | 88% | 80% |
+| Turkish | 94% | 85% | 89% |
+| Vietnamese | 97% | 83% | 82% |
+| Thai | 95% | 78% | 85% |
+| Chinese | 99% | 88% | **47%** |
+| Greek | 95% | 74% | 68% |
+
+English questions about the English half stayed at 99.5% or better. This is clean written text (XQuAD), so real transcripts will
+score lower. About 180 to 215 questions per cell: differences of a few points mean nothing.
 
 How to read these numbers:
 
-- "Fast mode" is `"rerank": false`. It ranks the right passage first 59.3% of the time.
+- "Fast mode" is `"rerank": false`. It ranks the right passage first 65.1% of the time.
 - The anomalies were planted: real speech, real room noise and real sound events, mixed by script. Read speech from one person is easier than a noisy podcast. **Calibrate on your own audio before trusting the rate** (below).
 - The achieved false-alarm share was 11% when asked for 10%, and 3% when asked for 5%: close to the target, not exactly on it.
 - Settings were chosen on separate development recordings. The test set was scored twice: after the first look, the fault channel was simplified using development data only, which moved it from 92 to 98 of 120 found.
@@ -60,14 +80,14 @@ Every table comes from a script in [`bench/`](bench).
 POST /process-youtube ─► FastAPI ─► Redis ─► Celery worker
 POST /process-file                             │
                                                ├─ yt-dlp / upload ─► ffmpeg ─► 16 kHz audio
-                                               ├─ SAID   Silero VAD ─► Parakeet 0.6B ─► timed sentences
-                                               │         ─► Granite embeddings + BM25 terms   (stored as it goes)
+                                               ├─ SAID   Silero VAD ─► language ─► speech model ─► timed sentences
+                                               │         ─► E5 embeddings + BM25 terms   (stored as it goes)
                                                ├─ HEARD  CED audio tagger ─► 527 sound classes per second
                                                └─ ODD    self-reference score ─► conformal p-values ─► FDR control
                                                                     │
                                                PostgreSQL + pgvector ◄┘
                                                        ▲
-POST /search-video ── vectors + BM25, fused in one SQL query ─► cross-encoder reranker
+POST /search-video ── vectors + BM25, combined in one SQL query ─► cross-encoder reranker (English)
 POST /search-sound ── description ─► sound classes ─► moments
 POST /ask-video ───── search ─► LLM with numbered sources (streaming)
 GET  /videos/{id}/anomalies
@@ -82,12 +102,20 @@ GET  /videos/{id}/anomalies
 
 Conformal p-values and FDR control are established statistics; the "absent elsewhere" score and joining the three channels in one searchable index are this project's own design.
 
+### Languages
+
+- The spoken language is recognised from the first stretches of speech, or set with `language`. Each one goes to the model that did best in a small test: Parakeet for English, Parakeet v3 for 24 other European languages, Nemotron 3.5 for Hindi, Whisper turbo for the rest.
+- Questions and passages of all languages share one vector space. On its own, the embedding model prefers passages in the language of the question over better ones in another. That preference is mostly one fixed offset per language, so it is measured on the Universal Declaration of Human Rights, which exists in every language, and removed before a passage is stored.
+- Answers come in the language of the question.
+- Sound descriptions in other languages are translated by the language model first. Without a key they are matched directly, which works less well: 58% of Hindi descriptions had a right first match, against 83% for English ones.
+
 ### Search
 
 - BM25 is written in plain SQL (`engine/schema.sql`), so it needs no extra extension and updates in the same transaction as the vectors.
+- Vector and keyword scores are added, not merged by rank. Rank fusion gave stray shared words a full vote: Hindi questions found the right English passage in the top 5 only 36% of the time, now 87%.
 - Vectors are stored as `halfvec` with an HNSW index. Searching inside one video uses pgvector's iterative scans, so filters do not lose results.
 - Passages are committed while transcription is still running.
-- `/ask-video` with a `video_id` notices when no single passage matches the question ("what is it about?", "how does it end?"). It then reads passages spread over the whole recording, plus the sounds heard in it, within about 3,500 tokens.
+- `/ask-video` with a `video_id` notices when no single passage clearly matches the question ("what is it about?", "how does it end?"), and always assumes so for other languages than English. It then reads passages spread over the whole recording, plus the sounds heard in it, within about 3,500 tokens.
 
 ---
 
@@ -101,7 +129,7 @@ cd AUDIO-ANOMALY-VECTOR-ENGINE
 pip install -r requirements.txt
 cp .env.example .env              # add an LLM key if you want written answers
 docker compose up -d              # PostgreSQL + pgvector, Redis
-python -m engine.models           # downloads and verifies the models, about 750 MB
+python -m engine.models           # downloads and verifies the models, about 950 MB
 ```
 
 Then, in two terminals:
@@ -132,8 +160,8 @@ curl -N -X POST localhost:8000/ask-video -H "$J" -d '{"query": "What does the sp
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
-| POST | `/process-youtube` | `url`, `force` | 202 with `task_id`, or `ready` if already indexed |
-| POST | `/process-file` | file upload | same |
+| POST | `/process-youtube` | `url`, `force`, `language` | 202 with `task_id`, or `ready` if already indexed |
+| POST | `/process-file` | file upload; `?force=`, `?language=` | same |
 | GET | `/tasks/{task_id}` | | state, stage, percent, or the error |
 | GET | `/videos` | | everything indexed |
 | DELETE | `/videos/{id}` | | 204 |
@@ -152,7 +180,7 @@ The API has no login. It listens on this computer only; put a gateway with authe
 All settings are environment variables or lines in `.env`; see [`.env.example`](.env.example).
 
 - **Language model:** any OpenAI-compatible server. Default: Groq, `openai/gpt-oss-20b`. Without a key, `/ask-video` returns the matching passages.
-- **Languages:** English by default. `ASR_MODEL=parakeet-eu` transcribes 25 European languages, but search and embeddings stay tuned for English. Hindi is not supported.
+- **Languages:** detected automatically. Send `"language": "pa"` if a recording is recognised wrongly. The speech model for a language downloads when it is first needed: 0.5 GB for European languages and Hindi, 0.6 GB for the others. Codes are in [`engine/lang.py`](engine/lang.py).
 - **Your own "normal":** the shipped calibration comes from read speech over room, street and machine noise. For music, comedy, calls or machines, make your own from an hour or more of ordinary recordings:
 
 ```bash
@@ -171,6 +199,7 @@ TEST_DATABASE_URL=postgresql://admin:rootpassword@localhost:5432/anomaly_test py
 
 bench/get_data.sh bench_data                            # public data, about 7 GB
 python -m bench.retrieval bench_data <MiniLM folder>
+python -m bench.languages bench_data
 python -m bench.anomaly bench_data
 python -m bench.asr bench_data <whisper-base folder>
 python -m bench.latency bench_data <MiniLM folder> <whisper-base folder> <recording>
@@ -178,6 +207,10 @@ python -m bench.latency bench_data <MiniLM folder> <whisper-base folder> <record
 
 ## Limits
 
+- One recording is treated as one language. Mixed speech such as Hinglish is transcribed with the model of the main language, and this has not been measured.
+- Languages outside English, the 24 European ones and Hindi use Whisper turbo. It needs about 3.5 GB of memory and runs at about the speed of the recording on 2 cores.
+- The speech models were compared on synthetic voices reading 6 paragraphs per language, for Hindi, Spanish, German, Russian, Arabic, Chinese and Turkish. The other languages, Punjabi included, rest on the model makers' word.
+- The reranker reads English only, so other languages get the order from the first search.
 - It misses anomalies that sound ordinary: a different speaker cut in (1 of 3 found) and pitch-shifted speech (0 of 5).
 - Recordings under about 45 seconds get no anomaly check: there is too little context to know what is normal.
 - A sound that occurs in five or more separate places counts as normal for that recording.
@@ -185,10 +218,12 @@ python -m bench.latency bench_data <MiniLM folder> <whisper-base folder> <record
 
 **Tried and dropped, because they did not help:** phonetic matching for mis-heard names, a voice-identity channel, brightness and pitch as fault signals, and a smaller TinyBERT reranker.
 
-## Upgrading from version 1
+## Upgrading
 
-Version 1 kept no timestamps, so old videos must be indexed again. The new database uses its own Docker volume (`pgdata_v2`) and leaves the old one untouched. `YOUR_API_KEY` still works as the key name.
+After an update that changes the embedding model, stored passages are converted at the next start. Nothing is transcribed again.
+
+From version 1: it kept no timestamps, so old videos must be indexed again. The new database uses its own Docker volume (`pgdata_v2`) and leaves the old one untouched. `YOUR_API_KEY` still works as the key name.
 
 ## License
 
-BSD 2-Clause, see [`LICENSE`](LICENSE). The models keep their own licences: Parakeet (NVIDIA Open Model License), Granite, CED, Silero VAD and MiniLM; check them before commercial use.
+BSD 2-Clause, see [`LICENSE`](LICENSE). The models keep their own licences: Parakeet and Nemotron (NVIDIA Open Model License), Whisper, multilingual E5, CED, Silero VAD and MiniLM; check them before commercial use.

@@ -12,6 +12,10 @@ CREATE TABLE IF NOT EXISTS videos (
     updated_at  timestamptz NOT NULL DEFAULT now()
 );
 
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS language text NOT NULL DEFAULT 'en';
+
+CREATE TABLE IF NOT EXISTS meta (key text PRIMARY KEY, value text NOT NULL);
+
 -- What was said: passages with timestamps. halfvec = 2 bytes per dimension, half the memory of vector.
 CREATE TABLE IF NOT EXISTS chunks (
     id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -63,13 +67,29 @@ CREATE TABLE IF NOT EXISTS anomalies (
 );
 CREATE INDEX IF NOT EXISTS anomalies_video ON anomalies (video_id, start_s);
 
-CREATE OR REPLACE FUNCTION index_terms(ids bigint[]) RETURNS void LANGUAGE sql AS $$
+CREATE OR REPLACE FUNCTION lexemes(dict text, toks text[]) RETURNS TABLE (tok text, lexeme text) LANGUAGE sql STABLE AS $$
+    -- Stemmed form of each word. Stop words give {} and disappear; words the dictionary does not know stay as they are.
+    SELECT t, CASE WHEN x IS NULL THEN t ELSE x[1] END
+    FROM unnest(toks) t, LATERAL ts_lexize(dict::regdictionary, t) x
+    WHERE x IS NULL OR cardinality(x) > 0;
+$$;
+
+CREATE OR REPLACE FUNCTION query_words(dicts text[], toks text[]) RETURNS TABLE (tok text, lexeme text) LANGUAGE sql STABLE AS $$
+    -- Every form a query word can take in the languages in use. A stop word in any of them is left out.
+    SELECT DISTINCT t, CASE WHEN x IS NULL THEN t ELSE x[1] END
+    FROM (SELECT DISTINCT unnest(toks) AS t) q, unnest(dicts) d, LATERAL ts_lexize(d::regdictionary, t) x
+    WHERE NOT EXISTS (SELECT FROM unnest(dicts) e WHERE ts_lexize(e::regdictionary, t) = '{}');
+$$;
+
+DROP FUNCTION IF EXISTS index_terms(bigint[]);
+CREATE OR REPLACE FUNCTION index_tokens(dict text, ids bigint[], toks text[]) RETURNS void LANGUAGE sql AS $$
+    -- ids[i] is the passage that word toks[i] belongs to.
     -- BM25 term weights with k1 = 1.2, b = 0.75 and a fixed average length of 41 terms.
-    WITH t AS (
-        SELECT c.id AS chunk_id, u.lexeme, cardinality(u.positions)::real AS tf,
-               sum(cardinality(u.positions)) OVER (PARTITION BY c.id) AS len
-        FROM chunks c, unnest(to_tsvector('english', c.body)) u
-        WHERE c.id = ANY (ids)
+    WITH stems AS (
+        SELECT DISTINCT * FROM lexemes(dict, ARRAY(SELECT DISTINCT unnest(toks)))
+    ), t AS (
+        SELECT r.chunk_id, s.lexeme, count(*)::real AS tf, sum(count(*)) OVER (PARTITION BY r.chunk_id) AS len
+        FROM unnest(ids, toks) r(chunk_id, tok) JOIN stems s USING (tok) GROUP BY r.chunk_id, s.lexeme
     ), ins AS (                                   -- fixed order: two workers can never deadlock here
         INSERT INTO terms (term, df) SELECT lexeme, count(*) FROM t GROUP BY lexeme ORDER BY lexeme
         ON CONFLICT (term) DO UPDATE SET df = terms.df + excluded.df

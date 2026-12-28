@@ -27,7 +27,6 @@ class Settings(BaseSettings):
 
     model_dir: Path = Path("models")
     data_dir: Path = Path("downloads")
-    asr_model: Literal["parakeet-en", "parakeet-eu"] = "parakeet-en"
     threads: int = Field(0, ge=0, description="CPU threads per model, 0 = all cores")
 
     max_audio_minutes: int = Field(240, ge=1)

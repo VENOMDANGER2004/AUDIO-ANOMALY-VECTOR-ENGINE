@@ -267,3 +267,66 @@ def test_old_api_key_name_still_works(monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.setenv("YOUR_API_KEY", "abc")
     assert Settings(_env_file=None).llm_api_key.get_secret_value() == "abc"
+
+
+# ---------------------------------------------------------------- languages
+def test_words_of_scripts_with_and_without_spaces():
+    from engine.lang import tokens
+    assert tokens("लड़कियों ने राष्ट्रगान गाया।") == ["लड़कियों", "ने", "राष्ट्रगान", "गाया"]          # vowel signs stay inside words
+    assert tokens("The U.S. won 3-1!") == ["the", "u", "s", "won", "3", "1"]
+    assert tokens("液氧 1891年") == ["液氧", "1891", "年"] and tokens("国歌献唱") == ["国歌", "歌献", "献唱"]
+
+
+def test_every_language_has_a_model_a_stemmer_and_an_offset():
+    from engine.asr import model_for
+    from engine.embed import _offsets
+    from engine.lang import NAMES, stemmer
+    from engine.models import MODELS
+    for code in NAMES:
+        assert model_for(code) in MODELS and stemmer(code).endswith(("_stem", "simple"))
+    assert set(_offsets()) == set(NAMES) - {"en"}
+    assert (model_for("en"), model_for("hi"), model_for("es"), model_for("pa")) == \
+        ("parakeet-en", "nemotron", "parakeet-eu", "whisper")
+
+
+def test_hindi_and_chinese_sentences_become_passages():
+    hindi = Chunker(target=60).feed(words("वह स्कूल गया। उसने किताब पढ़ी। फिर वह घर आया। उसने खाना खाया। रात हो गई। सब सो गए।"))
+    assert hindi and all(c.text.endswith("।") for c in hindi)
+    from engine.asr import _spread
+    c = Chunker(target=60)
+    got = c.feed(_spread("路德的译本很快流行起来。它对德国语言做出了重大贡献。詹姆斯成功制造出液氧。", 0, 12)) + c.flush()
+    assert len(got) > 1 and " 的" not in got[0].text and got[-1].end == pytest.approx(12)
+
+
+def test_one_odd_segment_does_not_change_the_language(monkeypatch):
+    import engine.asr as asr
+    answers = iter(["hi", "ur", "hi", "xx"])
+    fake = type("Id", (), {"create_stream": lambda s: type("S", (), {"accept_waveform": lambda *a: None})(),
+                           "compute": lambda s, st: next(answers)})()
+    monkeypatch.setattr(asr, "_identifier", lambda: fake)
+    assert asr.identify(np.zeros(16000 * 60, np.float32), [(0, 10), (10, 22), (22, 32), (32, 60)]) == "hi"
+
+
+def test_speech_without_a_pause_is_cut_where_it_is_quiet(monkeypatch):
+    import engine.asr as asr
+    x = np.random.default_rng(0).normal(0, 0.1, 70 * asr.SR).astype(np.float32)
+    x[20 * asr.SR: 20 * asr.SR + 3200] = 0
+    monkeypatch.setattr(asr, "_speech", lambda audio: iter([(0.0, 70.0)]))
+    got = list(asr.speech_segments(x))
+    assert got[0][1] == pytest.approx(20.1, abs=0.15) and got[-1][1] == 70.0
+    assert all(b - a <= asr.HARD_LIMIT_S for a, b in got)
+    assert all(a[1] == b[0] for a, b in zip(got, got[1:], strict=False))
+
+
+def test_outdated_model_files_are_replaced(tmp_path, monkeypatch):
+    import hashlib
+
+    import engine.models as m
+    new = b"new version"
+    spec = m.Model(files={"a.bin": hashlib.sha256(new).hexdigest()}, urls={"a.bin": "https://example.org/a.bin"})
+    monkeypatch.setitem(m.MODELS, "t", spec)
+    monkeypatch.setattr(m, "settings", lambda: type("S", (), {"model_dir": tmp_path})())
+    monkeypatch.setattr(m, "_download", lambda url, to: to.write_bytes(new))
+    (tmp_path / "t").mkdir()
+    (tmp_path / "t" / "a.bin").write_bytes(b"old version")
+    assert (m.fetch("t") / "a.bin").read_bytes() == new

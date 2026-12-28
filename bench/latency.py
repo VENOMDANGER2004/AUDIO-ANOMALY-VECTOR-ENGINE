@@ -88,6 +88,7 @@ def fill(data: Path, url: str) -> int:
     from engine import db
     from engine.asr import Word
     from engine.chunking import Chunker
+    from engine.lang import tokens
     arts = json.loads((data / "Spoken-SQuAD/spoken_train-v1.1.json").read_text())["data"]
     rng, n = np.random.default_rng(0), 0
     centres = rng.normal(size=(len(arts), 384))
@@ -109,10 +110,12 @@ def fill(data: Path, url: str) -> int:
                 for x, y in zip(ch, v, strict=True):
                     cp.write_row((f"r{d}", x.text, Vector(y)))
             n += len(ch)
-        ids = [r[0] for r in cur.execute("SELECT c.id FROM chunks c LEFT JOIN postings p ON p.chunk_id = c.id "
-                                         "WHERE p.chunk_id IS NULL ORDER BY 1").fetchall()]
-        for i in range(0, len(ids), 2000):
-            cur.execute("SELECT index_terms(%s)", (ids[i: i + 2000],))
+        rows = cur.execute("SELECT c.id, c.body FROM chunks c LEFT JOIN postings p ON p.chunk_id = c.id "
+                           "WHERE p.chunk_id IS NULL ORDER BY 1").fetchall()
+        for i in range(0, len(rows), 2000):
+            pairs = [(k, t) for k, body in rows[i: i + 2000] for t in tokens(body)]
+            cur.execute("SELECT index_tokens('english_stem', %s::bigint[], %s::text[])",
+                        ([k for k, _ in pairs], [t for _, t in pairs]))
         cur.execute(db.SCHEMA)
         cur.execute("VACUUM ANALYZE")
     return n

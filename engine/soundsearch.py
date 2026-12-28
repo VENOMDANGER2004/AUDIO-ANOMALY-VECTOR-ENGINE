@@ -15,21 +15,36 @@ from .search import link
 from .sound import labels
 
 TOP_LABELS = 4
+UNSURE = 0.895           # English descriptions nearly always match some class name better than this
 WEAK = 0.1               # best scores under this are guesses, and are reported as such
 
 
 @lru_cache(maxsize=1)
-def _label_vectors() -> np.ndarray:
-    return embedder().encode([f"the sound of {x.lower()}" for x in labels()])
+def _names() -> tuple[np.ndarray, np.ndarray]:
+    """Every name a class goes by ("Bang, thud" is two), with its class number and vector."""
+    names = [(i, n.strip().lower()) for i, label in enumerate(labels()) for n in label.split(",")]
+    return np.array([i for i, _ in names]), embedder().encode([f"the sound of {n}" for _, n in names])
+
+
+def _similarity(query: str) -> np.ndarray:
+    classes, vecs = _names()
+    sim = np.full(len(labels()), -1.0, np.float32)
+    np.maximum.at(sim, classes, vecs @ embedder().query(f"the sound of {query.lower()}"))
+    return sim
+
+
+def unsure(query: str) -> bool:
+    """True if the description is probably not English, where matching it to the English class names is unreliable."""
+    return not query.isascii() or float(_similarity(query).max()) < UNSURE
 
 
 def label_weights(query: str) -> np.ndarray:
     """Non-negative weights over the 527 classes, summing to 1."""
-    sim = _label_vectors() @ embedder().query(f"the sound of {query.lower()}")
+    sim = _similarity(query)
     best = np.argsort(-sim)[:TOP_LABELS]
     w = np.zeros(len(sim), np.float32)
-    best = best[sim[best] >= sim[best[0]] - 0.05]                # "laughing" must not also listen for "humming"
-    w[best] = np.exp((sim[best] - sim[best[0]]) / 0.03)          # close matches share the weight
+    best = best[sim[best] >= sim[best[0]] - 0.03]                # "laughing" must not also listen for "humming"
+    w[best] = np.exp((sim[best] - sim[best[0]]) / 0.01)          # close matches share the weight
     return w / w.sum()
 
 

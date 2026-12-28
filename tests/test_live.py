@@ -33,7 +33,7 @@ def client():
         yield c
 
 
-def add(video_id, text, url=None):
+def add(video_id, text, url=None, lang="en"):
     from engine import db
     from engine.asr import Word
     from engine.chunking import Chunker
@@ -41,8 +41,8 @@ def add(video_id, text, url=None):
     c = Chunker(target=60)
     ch = c.feed([Word(w, i * 0.5, i * 0.5 + 0.4) for i, w in enumerate(text.split())]) + c.flush()
     with db.connect() as con:
-        _begin(con, video_id, url, video_id, 100.0)
-        _store_chunks(con, video_id, ch)
+        _begin(con, video_id, url, video_id, 100.0, lang)
+        _store_chunks(con, video_id, ch, lang)
         con.execute("UPDATE videos SET status = 'ready' WHERE id = %s", (video_id,))
 
 
@@ -158,6 +158,56 @@ def test_whole_recording_questions_get_the_start_the_end_and_everything_between(
         assert max(b - a for a, b in zip(times, times[1:], strict=False)) < 3 * (times[-1] / len(times))
         r = client.post("/ask-video", json={"query": "What does the rocket engine burn?", "video_id": "rockets"}).json()
         assert r["mode"] == "passages"
+    finally:
+        main.app.state.answerer = real
+
+
+HINDI = "लेडी गागा ने राष्ट्रगान गाया। दर्शकों ने खूब तालियां बजाईं। फिर खेल शुरू हुआ और मौसम साफ था।"
+
+
+def test_questions_cross_languages(client):
+    import engine.search
+    add("hindi", HINDI, lang="hi")
+    engine.search._corpus = (0.0, 0.0, ["simple"])               # it is normally refreshed every 30 seconds
+    for q in ("Who sang the national anthem?", "राष्ट्रगान किसने गाया?", "¿Quién cantó el himno nacional?"):
+        top = client.post("/search-video", json={"query": q}).json()["matches"][0]
+        assert top["video_id"] == "hindi" and "राष्ट्रगान" in top["quote"] + top["text"]
+    top = client.post("/search-video", json={"query": "रॉकेट का इंजन कौन सा ईंधन जलाता है?"}).json()["matches"][0]
+    assert top["video_id"] == "rockets"
+    assert {v["id"]: v["language"] for v in client.get("/videos").json()["videos"]}["hindi"] == "hi"
+
+
+def test_new_embedding_model_refreshes_stored_vectors(client):
+    from engine import db
+    from engine.pipeline import refresh_vectors
+    q = "SELECT v.id, c.seq, c.embedding::text FROM chunks c JOIN videos v ON v.id = c.video_id ORDER BY 1, 2"
+    with db.connect() as con:
+        before = con.execute(q).fetchall()
+        assert refresh_vectors() == 0
+        con.execute("UPDATE chunks SET embedding = array_fill(0.05, ARRAY[384])::vector::halfvec")
+        con.execute("UPDATE meta SET value = 'older model' WHERE key = 'embedder'")
+    assert refresh_vectors() == len(before) and refresh_vectors() == 0
+    top = client.post("/search-video", json={"query": "How long do cats sleep?"}).json()["matches"][0]
+    assert top["video_id"] == "cats"
+
+
+def test_sounds_can_be_described_in_any_language(client):
+    import main
+
+    class Translator:
+        asked = []
+
+        async def english_sound(self, text):
+            self.asked.append(text)
+            return {"खांसी": "coughing"}.get(text)
+    real, main.app.state.answerer = main.app.state.answerer, Translator()
+    try:
+        r = client.post("/search-sound", json={"query": "खांसी"}).json()
+        assert r["understood_as"] == "coughing" and r["listening_for"][0] == "Cough"
+        r = client.post("/search-sound", json={"query": "people laughing"}).json()
+        assert "understood_as" not in r and r["listening_for"][0] == "Laughter" and "Humming" not in r["listening_for"]
+        assert client.post("/search-sound", json={"query": "लोगों की हंसी"}).json()["listening_for"][0] == "Laughter"
+        assert Translator.asked == ["खांसी", "लोगों की हंसी"]
     finally:
         main.app.state.answerer = real
 
