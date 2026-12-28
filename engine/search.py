@@ -22,7 +22,7 @@ RERANK = 15              # fused candidates the cross-encoder reads
 KEYWORDS = 0.12          # most that matching words can add to a passage's similarity
 COVERAGE = 0.5           # below this share of the question's rare words, the bonus shrinks: stray words prove little
 SURE = 0.9               # a best match below this means the question is not about one particular passage
-OVERVIEW_TOKENS = 3_500  # fits free LLM plans that allow 8,000 tokens a minute
+OVERVIEW_TOKENS = 4_500  # fits free LLM plans that allow 8,000 tokens a minute
 
 
 def _sql(filtered: bool) -> str:
@@ -159,11 +159,17 @@ async def whole_recording(pool: asyncpg.Pool, query: str, video_id: str, hits: l
         SELECT c.id, c.video_id, v.title, v.url, v.language, c.start_s, c.end_s, c.body, c.marks, 1 - (c.embedding <=> $1) AS sim
         FROM chunks c JOIN videos v ON v.id = c.video_id WHERE c.video_id = $2 ORDER BY c.seq""",
                             HalfVector(np.asarray(vec)), video_id)
-    best = {h.id for h in hits}
+    best, cost = {h.id for h in hits}, [llm_tokens(r["body"]) for r in rows]
     keep = {i for i, r in enumerate(rows) if r["id"] in best}
-    cost = [llm_tokens(r["body"]) for r in rows]
+    for i in sorted(range(len(rows)), key=lambda i: -rows[i]["sim"]):           # up to half: closest to the question
+        if sum(cost[j] for j in keep) + cost[i] > OVERVIEW_TOKENS / 2:
+            break
+        keep.add(i)
     n = int((OVERVIEW_TOKENS - sum(cost[i] for i in keep)) / max(1.0, np.mean(cost))) if rows else 0
-    keep |= set(range(len(rows))) if n >= len(rows) else {round(i) for i in np.linspace(0, len(rows) - 1, max(2, n))}
+    if sum(cost) <= OVERVIEW_TOKENS:
+        keep = set(range(len(rows)))
+    elif rows:                                                                  # the rest: evenly from start to end
+        keep |= {round(i) for i in np.linspace(0, len(rows) - 1, max(2, n))}
     out = []
     for i in sorted(keep):
         r = rows[i]

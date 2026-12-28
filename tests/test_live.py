@@ -138,7 +138,7 @@ def test_slow_model_does_not_block_other_requests(client):
 
 def test_whole_recording_questions_get_the_start_the_end_and_everything_between(client):
     import main
-    text = " ".join(f"Part {i} talks about subject number {i} at length." for i in range(300))
+    text = " ".join(f"Part {i} talks about subject number {i} at length." for i in range(900))
     add("long", "Welcome to the opening. " + text + " Thank you and goodnight.")
     seen = {}
 
@@ -154,7 +154,7 @@ def test_whole_recording_questions_get_the_start_the_end_and_everything_between(
         assert r["mode"] == "whole recording" and "goodnight" in r["sources"][0]["text"] and r["sources_used"] == 1
         times = [h.start for h in seen["hits"]]
         assert times == sorted(times) and "opening" in seen["hits"][0].text and seen["total"] > len(times) > 50
-        assert sum(len(h.text) for h in seen["hits"]) < 16_000
+        assert sum(len(h.text) for h in seen["hits"]) < 20_000
         assert max(b - a for a, b in zip(times, times[1:], strict=False)) < 3 * (times[-1] / len(times))
         r = client.post("/ask-video", json={"query": "What does the rocket engine burn?", "video_id": "rockets"}).json()
         assert r["mode"] == "passages"

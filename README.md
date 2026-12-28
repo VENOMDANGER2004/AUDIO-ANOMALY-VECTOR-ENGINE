@@ -115,7 +115,7 @@ Conformal p-values and FDR control are established statistics; the "absent elsew
 - Vector and keyword scores are added, not merged by rank. Rank fusion gave stray shared words a full vote: Hindi questions found the right English passage in the top 5 only 36% of the time, now 87%.
 - Vectors are stored as `halfvec` with an HNSW index. Searching inside one video uses pgvector's iterative scans, so filters do not lose results.
 - Passages are committed while transcription is still running.
-- `/ask-video` with a `video_id` notices when no single passage clearly matches the question ("what is it about?", "how does it end?"), and always assumes so for other languages than English. It then reads passages spread over the whole recording, plus the sounds heard in it, within about 3,500 tokens.
+- `/ask-video` with a `video_id` notices when no single passage clearly matches the question ("what is it about?", "how does it end?"), and always assumes so for other languages than English. It then reads passages spread over the whole recording, plus the sounds heard in it, within about 4,500 tokens: half of them the closest matches, the rest spread evenly.
 
 ---
 

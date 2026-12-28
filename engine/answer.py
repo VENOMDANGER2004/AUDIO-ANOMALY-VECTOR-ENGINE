@@ -29,6 +29,15 @@ def clock(s: float) -> str:
     return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
 
 
+def _reply_language(question: str) -> str:
+    """Said outright: with Hindi excerpts, models tend to answer an English question in Hindi."""
+    letters = [c for c in question if c.isalpha()]
+    if sum(c < "\u0250" for c in letters) >= len(letters) / 2:
+        return ("Write the whole reply in the language of the question, in Latin letters like the question. "
+                "The excerpts may be in another language: do not switch to it. If the question is in English, reply in English.")
+    return "Write the whole reply in the language and script of the question, even if the excerpts are in another language."
+
+
 def build_prompt(question: str, hits: list[Hit], events: list[dict], sounds: list[dict] | None = None,
                  total: int | None = None) -> list[dict]:
     """`total` is set when the excerpts are an overview of one whole recording with that many passages."""
@@ -52,7 +61,7 @@ def build_prompt(question: str, hits: list[Hit], events: list[dict], sounds: lis
             f"- {clock(e['start'])}-{clock(e['end'])}: {e['label']}" for e in sorted(events[:15], key=lambda e: e["start"])))
     return [{"role": "system", "content": SYSTEM},
             {"role": "user", "content": "Excerpts:\n\n" + "\n\n".join(blocks) + f"\n\nQuestion: {question}\n\n"
-             "Reply in the language of this question, also if you only say that the recordings don't mention it."}]
+             + "Put the number of the excerpt after every claim, like [1]. " + _reply_language(question)}]
 
 
 def cited(text: str, n: int) -> list[int]:

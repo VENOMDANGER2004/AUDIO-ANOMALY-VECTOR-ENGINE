@@ -284,6 +284,13 @@ def test_token_estimates_are_cautious_but_not_wasteful():
         assert real <= llm_tokens(text) <= 1.5 * real                    # real counts: o200k tokenizer
 
 
+def test_reply_language_follows_the_question_not_the_recording():
+    hindi = [Hit(1, "v", "", None, 0, 1, "लेडी गागा ने राष्ट्रगान गाया।", 0.9, "hi")]
+    ask = lambda q: build_prompt(q, hindi, [])[1]["content"].split("Question:")[1]                      # noqa: E731
+    assert "reply in English" in ask("Who sang?") and "Latin letters" in ask("kisne gaya?")
+    assert "script of the question" in ask("किसने गाया?") and "English" not in ask("किसने गाया?")
+
+
 def test_every_language_has_a_model_a_stemmer_and_an_offset():
     from engine.asr import model_for
     from engine.embed import _offsets
