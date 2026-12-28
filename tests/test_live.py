@@ -87,6 +87,15 @@ def test_bad_input(client, body, code):
     assert client.post("/search-video", json=body).status_code == code
 
 
+def test_website_is_served_and_hides_no_api_route(client):
+    page = client.get("/")
+    assert page.status_code == 200 and "<title>Audio anomaly engine</title>" in page.text
+    for path in ("/app.js", "/scene.js", "/data.js", "/style.css", "/phone/app.js", "/phone/scene.js",
+                 "/phone/style.css", "/audio/hi.mp3", "/docs", "/videos", "/health"):
+        assert client.get(path).status_code == 200, path
+    assert client.get("/../main.py").status_code == 404 and client.get("/%2e%2e/.env").status_code == 404
+
+
 def test_queue_down_fails_fast_and_leaves_no_files(client, monkeypatch, tmp_path):
     import main
     from engine import queue
@@ -174,6 +183,8 @@ def test_questions_cross_languages(client):
         assert top["video_id"] == "hindi" and "राष्ट्रगान" in top["quote"] + top["text"]
     top = client.post("/search-video", json={"query": "रॉकेट का इंजन कौन सा ईंधन जलाता है?"}).json()["matches"][0]
     assert top["video_id"] == "rockets"
+    top = client.post("/search-video", json={"query": "How was the weather?", "video_id": "hindi"}).json()["matches"][0]
+    assert "मौसम" in top["quote"] and top["moment"] > 3                                 # the sentence, not just the passage
     assert {v["id"]: v["language"] for v in client.get("/videos").json()["videos"]}["hindi"] == "hi"
 
 
@@ -241,3 +252,29 @@ def test_whole_pipeline_on_generated_audio(client, tmp_path):
     found = client.get("/videos/tone/anomalies").json()["anomalies"]
     assert any(a["start"] <= 61 <= a["end"] for a in found), json.dumps(found)
     assert SimpleNamespace(**client.get("/stats").json()).videos >= 1
+
+
+def test_translation_keeps_lines_apart_and_reports_problems(client):
+    import main
+    from engine.answer import Answerer
+    pair = '["शुभ रात्रि।", "Good night."]'
+    replies = iter(["Sure! Here it is", f'```json\n[{pair}, ["समाप्त।", "The end."]]\n```', f"[{pair}]", '["Good night.", "The end."]'])
+    seen = []
+
+    async def create(**kw):
+        seen.append(kw["messages"][1]["content"])
+        assert kw["model"] == "openai/gpt-oss-120b"                                         # the larger model, on Groq
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=next(replies)))])
+    fake = Answerer()
+    fake._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    body = {"lines": ["शुभ रात्रि।", "समाप्त।"]}
+    assert client.post("/translate", json=body).status_code == 503                         # no key set
+    real, main.app.state.answerer = main.app.state.answerer, fake
+    try:
+        assert client.post("/translate", json=body).json()["lines"] == ["Good night.", "The end."]
+        assert "शुभ रात्रि" in seen[0]                                                         # not escaped: that costs tokens
+        assert client.post("/translate", json=body).status_code == 502
+        assert client.post("/translate", json={"lines": []}).status_code == 422
+        assert client.post("/translate", json={"lines": ["語" * 1400] * 6}).status_code == 413
+    finally:
+        main.app.state.answerer = real

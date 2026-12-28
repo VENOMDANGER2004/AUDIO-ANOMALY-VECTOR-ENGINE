@@ -106,7 +106,7 @@ Conformal p-values and FDR control are established statistics; the "absent elsew
 
 - The spoken language is recognised from the first stretches of speech, or set with `language`. Each one goes to the model that did best in a small test: Parakeet for English, Parakeet v3 for 24 other European languages, Nemotron 3.5 for Hindi, Whisper turbo for the rest.
 - Questions and passages of all languages share one vector space. On its own, the embedding model prefers passages in the language of the question over better ones in another. That preference is mostly one fixed offset per language, so it is measured on the Universal Declaration of Human Rights, which exists in every language, and removed before a passage is stored.
-- Answers come in the language of the question.
+- Answers come in the language of the question. Transcript lines can be translated into English one for one, so subtitles keep their times.
 - Sound descriptions in other languages are translated by the language model first. Without a key they are matched directly, which works less well: 58% of Hindi descriptions had a right first match, against 83% for English ones.
 
 ### Search
@@ -114,6 +114,7 @@ Conformal p-values and FDR control are established statistics; the "absent elsew
 - BM25 is written in plain SQL (`engine/schema.sql`), so it needs no extra extension and updates in the same transaction as the vectors.
 - Vector and keyword scores are added, not merged by rank. Rank fusion gave stray shared words a full vote: Hindi questions found the right English passage in the top 5 only 36% of the time, now 87%.
 - Vectors are stored as `halfvec` with an HNSW index. Searching inside one video uses pgvector's iterative scans, so filters do not lose results.
+- The exact sentence is picked by shared words. Without any, as in an English question about a Hindi video, it is picked by meaning.
 - Passages are committed while transcription is still running.
 - `/ask-video` with a `video_id` notices when no single passage clearly matches the question ("what is it about?", "how does it end?"), and always assumes so for other languages than English. It then reads passages spread over the whole recording, plus the sounds heard in it, within about 4,500 tokens: half of them the closest matches, the rest spread evenly.
 
@@ -136,10 +137,11 @@ Then, in two terminals:
 
 ```bash
 celery -A worker.celery_app worker --loglevel=info      # add --pool=solo on Windows
-python main.py                                          # http://localhost:8000/docs
+python main.py                                          # http://localhost:8000
 ```
 
-Tables are created automatically. To run everything in containers instead: `docker compose --profile app up --build`.
+Open http://localhost:8000 for the website: a short intro, a demo with four stories, and a form for your own videos. The API
+is described at http://localhost:8000/docs. Tables are created automatically. To run everything in containers instead: `docker compose --profile app up --build`.
 
 ### Try it
 
@@ -169,6 +171,7 @@ curl -N -X POST localhost:8000/ask-video -H "$J" -d '{"query": "What does the sp
 | POST | `/search-sound` | `query`, `video_id`, `top_k` | moments that contain the sound |
 | GET | `/videos/{id}/anomalies` | | flagged moments with label, p-value and q-value |
 | POST | `/ask-video` | as search, plus `stream` | answer with numbered sources |
+| POST | `/translate` | `lines` | the same lines in English, one for one |
 | GET | `/health`, `/stats` | | status and counts |
 
 The API has no login. It listens on this computer only; put a gateway with authentication in front before exposing it.
@@ -179,7 +182,7 @@ The API has no login. It listens on this computer only; put a gateway with authe
 
 All settings are environment variables or lines in `.env`; see [`.env.example`](.env.example).
 
-- **Language model:** any OpenAI-compatible server. Default: Groq, `openai/gpt-oss-20b`. Without a key, `/ask-video` returns the matching passages.
+- **Language model:** any OpenAI-compatible server. Default: Groq, `openai/gpt-oss-20b` for answers and the larger `openai/gpt-oss-120b` for English translation. Without a key, `/ask-video` returns the matching passages.
 - **Languages:** detected automatically. Send `"language": "pa"` if a recording is recognised wrongly. The speech model for a language downloads when it is first needed: 0.5 GB for European languages and Hindi, 0.6 GB for the others. Codes are in [`engine/lang.py`](engine/lang.py).
 - **Your own "normal":** the shipped calibration comes from read speech over room, street and machine noise. For music, comedy, calls or machines, make your own from an hour or more of ordinary recordings:
 
@@ -223,6 +226,16 @@ python -m bench.latency bench_data <MiniLM folder> <whisper-base folder> <record
 After an update that changes the embedding model, stored passages are converted at the next start. Nothing is transcribed again.
 
 From version 1: it kept no timestamps, so old videos must be indexed again. The new database uses its own Docker volume (`pgdata_v2`) and leaves the old one untouched. `YOUR_API_KEY` still works as the key name.
+
+## The website
+
+`web/` is plain HTML, CSS and JavaScript without a build step, served by the app itself. There are two designs: PCs get the files in
+`web/`, phones and tablets the ones in `web/phone/`. Both share the text, the stories and the sounds. Add `#pc` or `#phone` to the address
+to see either one on any device. Opened anywhere else, it replays recorded
+output of the engine (`web/data.js`) instead. Three.js, GSAP and Lenis load from a CDN; without them the page still works.
+
+The story voices are Kokoro (Apache 2.0). The odd sounds are CC0 recordings from Freesound, by way of ESC-50: a dog by Jace, a
+rooster by jsbarrett, a chainsaw by UncleSigmund and a sneeze by Electron John.
 
 ## License
 

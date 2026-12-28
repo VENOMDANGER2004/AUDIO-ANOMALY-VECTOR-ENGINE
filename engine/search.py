@@ -96,18 +96,35 @@ def _stems(text: str) -> set[str]:
     return {w[:5] for w in tokens(text) if len(w) > 3 or not w.isascii()}
 
 
-def pinpoint(hit: Hit, query: str, marks: list) -> None:
-    """Pick the sentence that shares most words with the query; without any overlap keep the passage start."""
+def _sentences(hit: Hit, marks: list) -> list[str]:
+    cuts = [int(o) for o, _ in marks] + [len(hit.text) + 1]
+    return [hit.text[a: b - 1] for a, b in zip(cuts, cuts[1:], strict=False)]
+
+
+def pinpoint(hit: Hit, query: str, marks: list) -> bool:
+    """Pick the sentence that shares most words with the query. False if none shares any: then keep the passage start."""
     hit.moment, want = hit.start, _stems(query)
     if not marks:
-        return
-    cuts = [int(o) for o, _ in marks] + [len(hit.text) + 1]
-    sents = [hit.text[a: b - 1] for a, b in zip(cuts, cuts[1:], strict=False)]
+        return True
+    sents = _sentences(hit, marks)
     overlap = [len(want & _stems(x)) for x in sents]
     best = max(range(len(sents)), key=lambda i: (overlap[i], -i))
     hit.quote = sents[best]
     if overlap[best]:
         hit.moment = float(marks[best][1])
+    return bool(overlap[best]) or len(sents) == 1
+
+
+def pinpoint_by_meaning(hits: list[tuple[Hit, list]], query: str) -> None:
+    """The same for passages without a word in common, such as an English question about a Hindi video."""
+    sents = [(h, marks, i, x) for h, marks in hits for i, x in enumerate(_sentences(h, marks))]
+    if not sents:
+        return
+    sim = embedder().encode([x for *_, x in sents]) @ embedder().query(query)
+    best: dict[int, float] = {}
+    for (h, marks, i, x), s in zip(sents, sim, strict=True):
+        if s > best.get(h.id, -1.0):
+            best[h.id], h.quote, h.moment = float(s), x, float(marks[i][1])
 
 
 async def _corpus_facts(con: asyncpg.Connection) -> tuple[float, list[str]]:
@@ -141,10 +158,11 @@ async def search(pool: asyncpg.Pool, query: str, *, video_id: str | None = None,
             h.relevance = float(1 / (1 + np.exp(-x)))
         hits.sort(key=lambda h: -h.relevance)
     t3 = time.perf_counter()
-    ms = {"embed": t1 - t0, "database": t2 - t1, "rerank": t3 - t2, "total": t3 - t0}
     marks = {r["id"]: json.loads(r["marks"]) for r in rows}
-    for h in hits[:top_k]:
-        pinpoint(h, query, marks[h.id])
+    if lost := [(h, marks[h.id]) for h in hits[:top_k] if not pinpoint(h, query, marks[h.id])]:
+        await asyncio.to_thread(pinpoint_by_meaning, lost, query)
+    t4 = time.perf_counter()
+    ms = {"embed": t1 - t0, "database": t2 - t1, "rerank": t3 - t2, "moment": t4 - t3, "total": t4 - t0}
     return hits[:top_k], {k: round(1000 * v, 1) for k, v in ms.items()}
 
 
@@ -170,10 +188,13 @@ async def whole_recording(pool: asyncpg.Pool, query: str, video_id: str, hits: l
         keep = set(range(len(rows)))
     elif rows:                                                                  # the rest: evenly from start to end
         keep |= {round(i) for i in np.linspace(0, len(rows) - 1, max(2, n))}
-    out = []
+    out, lost = [], []
     for i in sorted(keep):
         r = rows[i]
         h = Hit(r["id"], r["video_id"], r["title"], r["url"], r["start_s"], r["end_s"], r["body"], r["sim"], r["language"])
-        pinpoint(h, query, json.loads(r["marks"]))
+        if not pinpoint(h, query, marks := json.loads(r["marks"])):
+            lost.append((h, marks))
         out.append(h)
+    lost.sort(key=lambda x: -x[0].similarity)
+    await asyncio.to_thread(pinpoint_by_meaning, lost[:8], query)               # the likeliest sources; it takes time
     return out, len(rows)

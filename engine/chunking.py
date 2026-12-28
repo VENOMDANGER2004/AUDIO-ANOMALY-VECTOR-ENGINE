@@ -69,7 +69,9 @@ class Chunker:
     def feed(self, words: Iterable[Word]) -> list[Chunk]:
         out: list[Chunk] = []
         for w in words:
-            if self._sent and w.start - self._sent[-1].end > PAUSE_S:
+            # Chinese and Japanese have no spaces, so a gap in the text is where the speaker finished a phrase.
+            phrase = len(self._sent) > 5 and not w.glue and unspaced(w.text[0]) and unspaced(self._sent[-1].text[-1])
+            if self._sent and (phrase or w.start - self._sent[-1].end > PAUSE_S):
                 out += self._close_sentence()
             self._sent.append(w)
             if (w.text.rstrip(CLOSERS).endswith(SENTENCE_END) and len(self._sent) > 1) or self._len([self._sent]) >= self._target:

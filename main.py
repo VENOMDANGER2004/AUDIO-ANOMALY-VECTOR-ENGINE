@@ -15,15 +15,21 @@ import asyncpg
 from celery.result import AsyncResult
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
-from openai import AuthenticationError, PermissionDeniedError, RateLimitError
+from fastapi.staticfiles import StaticFiles
+from openai import (
+    AuthenticationError,
+    OpenAIError,
+    PermissionDeniedError,
+    RateLimitError,
+)
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 from redis.exceptions import RedisError
 
 from engine import __version__, db
-from engine.answer import Answerer, cited
+from engine.answer import TRANSLATE_TOKENS, Answerer, cited
 from engine.config import settings
 from engine.embed import embedder, reranker
-from engine.lang import NAMES
+from engine.lang import NAMES, llm_tokens
 from engine.pipeline import refresh_vectors
 from engine.queue import INGEST, celery_app, check_queue
 from engine.search import SURE, link, search, whole_recording
@@ -92,6 +98,11 @@ class SearchRequest(BaseModel):
 
 class AskRequest(SearchRequest):
     stream: bool = Field(False, description="Send the answer as server-sent events while it is written")
+
+
+class TranslateRequest(BaseModel):
+    lines: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]] = Field(
+        min_length=1, max_length=60, description="Transcript lines in order")
 
 
 class SoundRequest(BaseModel):
@@ -293,6 +304,24 @@ async def ask_video(body: AskRequest, request: Request, p: Pool):
     return {**base, "answer": text, "cited": used, "sources": sources, "sources_used": len(sources)}
 
 
+@app.post("/translate")
+async def translate(body: TranslateRequest, request: Request):
+    """English for transcript lines in any language, one for one, so that times still fit."""
+    answerer: Answerer = request.app.state.answerer
+    if not answerer.ready:
+        raise HTTPException(503, "Set LLM_API_KEY to translate.")
+    if sum(map(llm_tokens, body.lines)) > TRANSLATE_TOKENS:
+        raise HTTPException(413, "Too much text at once. Send fewer lines.")
+    try:
+        return {"language": "en", "lines": await answerer.to_english(body.lines)}
+    except ValueError as e:
+        raise HTTPException(502, "The language model mixed up the lines. Try again.") from e
+    except OpenAIError as e:
+        log.exception("translation failed")
+        code, why = _llm_problem(e)
+        raise HTTPException(code, why) from e
+
+
 # ---------------------------------------------------------------- what was heard, and what does not belong
 def _event(r: asyncpg.Record) -> dict:
     return {"video_id": r["video_id"], "start": round(r["start_s"], 1), "end": round(r["end_s"], 1),
@@ -319,6 +348,12 @@ async def search_sound(body: SoundRequest, request: Request, p: Pool):
         english = await request.app.state.answerer.english_sound(body.query)
     found = await find_sounds(p, english or body.query, body.video_id, body.top_k)
     return {"query": body.query, **({"understood_as": english} if english else {}), **found}
+
+
+# ---------------------------------------------------------------- the website (last, so that it never hides an API route)
+WEB = Path(__file__).with_name("web")
+if WEB.is_dir():
+    app.mount("/", StaticFiles(directory=WEB, html=True), name="web")
 
 
 if __name__ == "__main__":
