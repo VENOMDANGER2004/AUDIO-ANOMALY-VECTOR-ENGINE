@@ -22,6 +22,7 @@ class Settings(BaseSettings):
         None, validation_alias=AliasChoices("LLM_API_KEY", "GROQ_API_KEY", "YOUR_API_KEY"))
     llm_base_url: str = "https://api.groq.com/openai/v1"
     llm_model: str = "openai/gpt-oss-20b"
+    llm_translate_model: str | None = None        # empty = the larger gpt-oss-120b on Groq, llm_model on any other server
     llm_reasoning_effort: Literal["none", "low", "medium", "high"] = "low"      # "none" = do not send the option
     llm_timeout_s: float = 30.0
 

@@ -81,6 +81,8 @@ addEventListener("keydown", (e) => { if (e.target.closest?.("input,select,textar
 const audio = $("#audio"), film = $("#film"), fx = film.getContext("2d"), caption = $("#caption"), alarm = $("#alarm"); let story = null, strict = .01, dogs = 0;
 const TAG = { en: "English", hi: "हिन्दी · Hindi", es: "Español · Spanish", ja: "日本語 · Japanese" };
 const PLAY = "M7 4v16l13-8z", PAUSE = "M6 4h4v16H6zM14 4h4v16h-4z";
+const eng = (text) => text ? el("span", { className: "en tr", lang: "en", textContent: text }) : "";       // English under another language, hidden when the switch is off
+{ const box = $("#en"), show = () => document.documentElement.classList.toggle("english", box.checked); box.checked = store.get("english") !== "off"; show(); box.onchange = () => { store.set("english", box.checked ? "on" : "off"); show(); }; }
 const planted = (f) => f[0] < story.odd[1] && f[1] > story.odd[0];
 function step(n) { $$("#steps li").forEach((li, i) => { li.className = i < n ? "done" : i === n ? "now" : ""; }); }
 
@@ -88,15 +90,15 @@ STORIES.forEach((s, i) => {
   s.lines = []; let line = null, len = 0; const cjk = s.id === "ja";                  // words grouped the way subtitles are
   for (const w of s.words) { const prev = line?.at(-1); if (!prev || /[.?!。।]$/.test(prev[0]) || w[1] - prev[2] > 1 || (cjk ? !w[3] || len > 17 : len > 36)) { line = []; len = 0; s.lines.push(line); } line.push(w); len += w[0].length + 1; }
   s.glyphs = [...new Set(s.words.map((w) => w[0]).join("").replace(/[^\p{L}]/gu, ""))].filter((c) => !/\p{M}/u.test(c));
-  $("#stories").append(el("button", { type: "button", role: "tab", id: "story-" + s.id, "aria-controls": "film", onclick: () => pick(i, true) }, el("b", { textContent: s.title, lang: s.id }), s.lang));
+  $("#stories").append(el("button", { type: "button", role: "tab", id: "story-" + s.id, "aria-controls": "film", onclick: () => pick(i, true) }, el("b", { textContent: s.title, lang: s.id }), s.titleEn ? el("span", { className: "en", textContent: s.titleEn }) : "", s.lang));
 });
 
 function pick(i, user) {
   audio.pause(); audio.removeAttribute("src"); story = STORIES[i]; if (user) sound(story); $$("#stories button").forEach((b, k) => { b.setAttribute("aria-selected", k === i); });
   $("#seek").max = story.dur; caption.lang = story.id; caption.textContent = ""; alarm.classList.remove("show"); $("#big").hidden = false; dogs = 0;
   const n = mobile ? 70 : 120; $("#wave").replaceChildren(...Array.from({ length: n }, (_, k) => { const a = Math.floor(k / n * story.env.length), e = Math.max(...story.env.slice(a, a + Math.ceil(story.env.length / n))); const b = el("i"); b.style.height = `${8 + e * 92}%`; return b; }));
-  $("#script").textContent = story.words.map((w, k) => (k && !w[3] ? " " : "") + w[0]).join(""); $("#script").lang = story.id;
-  $("#chips").replaceChildren(...story.qa.map((q) => el("button", { type: "button", lang: q.l, "aria-pressed": "false", onclick: (e) => answer(q, e.currentTarget) }, q.q, el("small", { textContent: TAG[q.l], lang: "en" }))));
+  $("#script").textContent = story.words.map((w, k) => (k && !w[3] ? " " : "") + w[0]).join(""); $("#script").lang = story.id; $("#scriptEn").replaceChildren(...story.en ? [el("b", { textContent: "In English" }), el("br"), story.en.map((x) => x[2]).join(" ")] : []);
+  $("#chips").replaceChildren(...story.qa.map((q) => el("button", { type: "button", lang: q.l, "aria-pressed": "false", onclick: (e) => answer(q, e.currentTarget) }, q.q, eng(q.qe), el("small", { textContent: TAG[q.l], lang: "en" }))));
   $("#answer").replaceChildren(el("p", { className: "hint", textContent: story.hook })); flags(); tick(true); if (user) step(1);
 }
 function flags() {
@@ -143,6 +145,7 @@ function tick(force) {
   $("#time").textContent = clock(t); $("#seek").value = t; const n = $("#wave").children.length, k = Math.floor(t / story.dur * n); $$("#wave i").forEach((b, i) => { b.className = i < k ? "p" : ""; });
   const line = story.lines.findLast((l) => l[0][1] <= t + .02), up = line ? line.filter((w) => w[1] <= t + .02) : [], key = line && t < line.at(-1)[2] + 1.4 ? `${line[0][1]}:${up.length}` : "";   // words appear when they were recognised
   if (key !== shown) { if (!key) caption.replaceChildren(); else { if (shown?.split(":")[0] !== String(line[0][1]) || up.length < caption.children.length) caption.replaceChildren(); for (let i = caption.children.length; i < up.length; i++) caption.append(el("span", { textContent: up[i][0], className: line[i + 1]?.[3] || (up[i][3] && !line[i + 1]) ? "g" : "" })); [...caption.children].forEach((c, i) => c.classList.toggle("on", i === up.length - 1 && !audio.paused)); } shown = key; }
+  const en = key && story.en?.findLast((x) => x[0] <= t + .02)?.[2] || ""; if ($("#sub").textContent !== en) $("#sub").textContent = en;
   const win = story.top[clamp(Math.floor(t), 0, story.top.length - 1)], box = $("#heard"), id = win.map((x) => x.join()).join("|"); if (box.dataset.id !== id) { box.dataset.id = id; box.replaceChildren(...win.slice(0, 3).map(([name, p]) => { const d = el("div", {}, el("span", { textContent: name })); d.style.setProperty("--p", p); if (flag && flag[2] === name) d.className = "odd"; return d; })); }
 }
 (function loop() { requestAnimationFrame(loop); if (story) tick(false); })();
@@ -151,12 +154,13 @@ let turn = 0;
 async function answer(q, chip) {
   const me = ++turn, box = $("#answer"); $$("#chips button").forEach((b) => b.setAttribute("aria-pressed", b === chip)); box.replaceChildren(el("p", { className: "hint", textContent: "Looking…" })); await wait(reduced ? 0 : 380); if (me !== turn) return;
   const text = q.a || q.s, p = el("p", { className: "a", lang: q.a ? q.l : story.id }); box.replaceChildren(p); const parts = [...text]; if (reduced) p.textContent = text; else for (let i = 0; i < parts.length; i += 2) { p.textContent = parts.slice(0, i + 2).join(""); await wait(16); if (me !== turn) return; }
-  box.append(el("button", { type: "button", className: "src", onclick: () => seek(Math.max(0, q.t - .3), true) }, el("b", { textContent: `▶ ${clock(q.t)}` }), el("span", { textContent: q.a ? q.s : "Hear it", lang: q.a && !/^Dog/.test(q.s) ? story.id : "en" })));
+  if (q.a ? q.ae : q.se) box.append(eng(q.ae || q.se));
+  box.append(el("button", { type: "button", className: "src", onclick: () => seek(Math.max(0, q.t - .3), true) }, el("b", { textContent: `▶ ${clock(q.t)}` }), el("span", {}, el("span", { textContent: q.a ? q.s : "Hear it", lang: q.a && !/^Dog/.test(q.s) ? story.id : "en" }), eng(q.a && q.se))));
   if (!q.a) box.append(el("p", { className: "note", textContent: "Without an AI key the app shows the best passage itself, like here. With one, it writes an answer." })); else if (!$("#answer .next")) box.append(el("p", { className: "note next", textContent: "Tap the time to hear the exact moment." })); $$("#steps li").forEach((li) => { li.className = "done"; });
 }
 function walkDog() { const map = ["0000000110", "1000000111", "0111111110", "0111111100", "0100000100", "0100000100"], size = mobile ? 7 : 10, d = el("div"); d.style.cssText = `position:absolute;bottom:18px;left:0;width:${size * 10}px;height:${size * 6}px`; map.forEach((r, y) => [...r].forEach((c, x) => { if (+c) { const i = el("i"); i.style.cssText = `position:absolute;left:${x * size}px;top:${y * size}px;width:${size}px;height:${size}px;background:#ff3d6e`; d.append(i); } })); $("#fx").append(d);
   d.animate([{ transform: `translateX(-120px)` }, { transform: `translateX(${innerWidth + 120}px)` }], { duration: reduced ? 1 : 5200 }).onfinish = () => d.remove(); if (!reduced) d.animate([{ marginBottom: 0 }, { marginBottom: "14px" }, { marginBottom: 0 }], { duration: 420, iterations: 12 }); egg("dog", "Good dog. He does live on that rock."); }
-STORIES.forEach((s) => { s.odd = { en: [32.34, 35.94], hi: [42.61, 44.6], es: [33.58, 37.18], ja: [38.88, 39.75] }[s.id]; });      // where the sound was mixed in
+STORIES.forEach((s) => { s.odd = { en: [32.34, 35.94], hi: [42.74, 44.73], es: [33.58, 37.18], ja: [38.88, 39.75] }[s.id]; });      // where the sound was mixed in
 pick(0); step(0);
 
 /* ------------------------------------------------ the little game */
@@ -192,15 +196,19 @@ $("#todo").append(...SETUP.map(([t, d, code]) => { const li = el("li", {}, el("d
 /* ------------------------------------------------ your own video: only when the app itself serves this page */
 async function api(path, body) { const r = await fetch(path, body instanceof FormData ? { method: "POST", body } : body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}); const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : r.status === 422 ? "That input doesn’t look right. Check it and try again." : `The app answered with error ${r.status}.`); return d; }
 let mode = "ask"; const PH = { ask: "What is this video about?", find: "Words or an idea, such as: why he left college", sound: "A sound, such as: people laughing" };
-async function library(select) { const { videos } = await api("videos"), box = $("#library"); box.replaceChildren(...videos.filter((v) => v.status === "ready").map((v) => el("option", { value: v.id, textContent: v.title || v.id }))); const none = !box.options.length; if (none) box.append(el("option", { value: "", textContent: "Nothing yet. Add your first video above." })); if (select) box.value = select; $("#go").disabled = none; }
+let langs = {}; async function library(select) { const { videos } = await api("videos"), box = $("#library"); langs = Object.fromEntries(videos.map((v) => [v.id, v.language])); box.replaceChildren(...videos.filter((v) => v.status === "ready").map((v) => el("option", { value: v.id, textContent: v.title || v.id }))); const none = !box.options.length; if (none) box.append(el("option", { value: "", textContent: "Nothing yet. Add your first video above." })); if (select) box.value = select; $("#go").disabled = none; }
 async function follow2(job, name) {
   const box = $("#job"), bar = $(".prog i"), say = (t) => { $("#jobText").textContent = t; }; box.hidden = false; $("#add").disabled = true;
   try { if (job.status !== "ready") for (;;) { const s = await api(job.status_url.replace(/^\//, "")); if (s.state === "SUCCESS") break; if (s.state === "FAILURE") throw new Error(s.error || "It could not process this video."); const p = s.percent || 0; bar.style.transform = `scaleX(${p / 100})`; say(s.state === "PENDING" ? "Waiting for its turn…" : `${(s.stage || "working").replace(/^./, (c) => c.toUpperCase())}, ${p}%${s.searchable_until_s ? `. You can already search the first ${clock(s.searchable_until_s)}.` : ""}`); await wait(900); }
     bar.style.transform = "scaleX(1)"; await library(job.video_id); say(`Done. ${name} is ready. Ask it something below.`); confetti(["✓", "●", "▮"], 24); $("#q").focus(); } catch (e) { say(`${e.message} Nothing was lost. You can try again.`); bar.style.transform = "scaleX(0)"; } finally { $("#add").disabled = false; }
 }
 const source = (h) => { const t = h.moment ?? h.start, text = h.quote || h.text || h.title || ""; const kids = [el("b", { textContent: `▶ ${clock(t)}` }), el("span", { textContent: text.length > 170 ? text.slice(0, 170) + "…" : text })]; return /^https:\/\//.test(h.link || "") ? el("a", { className: "src", href: h.link, target: "_blank", rel: "noopener" }, ...kids) : el("div", { className: "src" }, ...kids); };
+/* English under what is on the page, one request for all of it */
+const foreign = () => $$("#out .a, #out .src span").filter((x) => !x.closest(".tr") && !$(".tr", x) && /\p{L}{2}/u.test(x.textContent) && !/^\d+% sure$/.test(x.textContent));
+function offer(video, q) { const l = langs[video]; $("#toEnNote").textContent = ""; $("#toEn").hidden = !((l && l !== "en") || /[^\x00-\x7f‘’“”…–—]/.test(q + ($("#out .a")?.textContent || ""))) || !foreign().length; }
+$("#toEn").onclick = async (e) => { const b = e.currentTarget, note = $("#toEnNote"), at = foreign(); b.disabled = true; note.textContent = "Translating…"; try { const { lines } = await api("translate", { lines: at.map((x) => x.textContent.slice(0, 1500)) }); at.forEach((x, i) => x.append(el("span", { className: "tr", lang: "en", textContent: lines[i] }))); note.textContent = ""; b.hidden = true; } catch (x) { note.textContent = x.message; } finally { b.disabled = false; } };
 async function ask(e) {
-  e.preventDefault(); const q = $("#q").value.trim() || (mode === "ask" ? PH.ask : ""), video = $("#library").value, out = $("#out"), go = $("#go"); if (!q || !video) { $("#q").focus(); return; } go.disabled = true; out.replaceChildren(el("p", { textContent: "Listening back…" }));
+  e.preventDefault(); const q = $("#q").value.trim() || (mode === "ask" ? PH.ask : ""), video = $("#library").value, out = $("#out"), go = $("#go"); if (!q || !video) { $("#q").focus(); return; } go.disabled = true; $("#toEn").hidden = true; $("#toEnNote").textContent = ""; out.replaceChildren(el("p", { textContent: "Listening back…" }));
   try {
     if (mode === "find") { const r = await api("search-video", { query: q, video_id: video, top_k: 5 }); out.replaceChildren(...r.matches.map(source)); }
     else if (mode === "sound") { const r = await api("search-sound", { query: q, video_id: video, top_k: 5 }); out.replaceChildren(el("p", { textContent: r.note || `Listening for: ${r.listening_for.join(", ")}` }), ...r.matches.filter((m, i) => !i || m.score >= .1).map((m) => source({ ...m, quote: `${Math.round(m.score * 100)}% sure`, moment: m.start }))); }
@@ -208,7 +216,7 @@ async function ask(e) {
       if (!r.ok || !r.headers.get("content-type")?.includes("event-stream")) { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || "The app could not answer."); out.replaceChildren(el("p", { textContent: d.answer || "No AI key is set, so here are the passages that match best." }), ...(d.sources || []).map(source)); return; }
       const p = el("p", { className: "a" }); out.replaceChildren(p); let sources = [], buf = ""; const dec = new TextDecoder(), rd = r.body.getReader(); let text = "";
       for (;;) { const { value, done } = await rd.read(); buf += dec.decode(value || new Uint8Array(), { stream: !done }); const parts = buf.split("\n\n"); buf = parts.pop(); for (const m of parts) { const ev = m.match(/^event: (.*)$/m)?.[1], data = JSON.parse(m.match(/^data: (.*)$/m)?.[1] ?? "null"); if (ev === "sources") sources = data; else if (ev === "token") { text += data; p.textContent = text; } else if (ev === "error") throw new Error(data); else if (ev === "done") out.append(...sources.filter((s) => data.cited.includes(s.n)).slice(0, 6).map(source)); } if (done) break; } }
-  } catch (err) { out.replaceChildren(el("p", { textContent: `${err.message} Your question is still here, so you can try again.` })); } finally { go.disabled = false; }
+  } catch (err) { out.replaceChildren(el("p", { textContent: `${err.message} Your question is still here, so you can try again.` })); } finally { go.disabled = false; offer(video, q); }
 }
 fetch("health").then((r) => r.json()).then(async (h) => {
   if (h.status !== "operational") return; $("#ownOff").hidden = true; $("#ownOn").hidden = false; $("#ownNote").textContent = "Connected to the app on this computer. Your audio stays here. Only questions and the passages that match go to the AI service you set up."; await library();

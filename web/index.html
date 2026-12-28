@@ -43,10 +43,11 @@
     <h2>Press play. Watch it listen.</h2>
     <ol class="steps" id="steps"><li class="now">Pick a story</li><li>Press play</li><li>Ask a question</li></ol>
     <div class="stories" id="stories" role="tablist" aria-label="Stories"></div>
+    <label class="switch"><input type="checkbox" role="switch" id="en" checked><i aria-hidden="true"></i><span>Show English translation</span></label>
 
     <div class="stage">
       <div class="player">
-        <div class="screen"><canvas id="film" aria-hidden="true"></canvas><p id="caption" class="caption" aria-hidden="true"></p><b id="alarm" class="alarm" aria-hidden="true"></b>
+        <div class="screen"><canvas id="film" aria-hidden="true"></canvas><div class="caps" aria-hidden="true"><p id="caption" class="caption"></p><p class="sub en" lang="en"><span id="sub"></span></p></div><b id="alarm" class="alarm" aria-hidden="true"></b>
           <button id="big" class="big" type="button" aria-label="Play the story"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg></button></div>
         <div class="bar"><button id="play" type="button" aria-label="Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg></button><div class="track"><div id="wave" aria-hidden="true"></div><div id="marks"></div><input id="seek" type="range" min="0" max="100" step="0.1" value="0" aria-label="Position in the story"></div><output id="time">0:00</output></div>
         <audio id="audio" preload="none"></audio>
@@ -63,8 +64,8 @@
         <div class="strict" id="strict" role="radiogroup" aria-label="How strict should it be?"><button type="button" role="radio" data-q="0.01">Strict</button><button type="button" role="radio" data-q="0.05">Medium</button><button type="button" role="radio" data-q="0.1">Loose</button></div>
         <div id="flags" class="flags"></div><p id="strictNote" class="note"></p></div>
     </div>
-    <details class="script"><summary>Read the whole transcript</summary><p id="script"></p></details>
-    <p class="note">Real output of the engine, mistakes included. The stories were made for this page, and yes, it noticed that the voices are computer-made.</p>
+    <details class="script"><summary>Read the whole transcript</summary><p id="script"></p><p id="scriptEn" class="en" lang="en"></p></details>
+    <p class="note">Real output of the engine, English translation and mistakes included. The stories were made for this page, and yes, it noticed that the voices are computer-made.</p>
 
     <div class="own" id="own">
       <h3 id="ownTitle">Use your own video</h3>
@@ -78,6 +79,7 @@
         <form id="askForm"><div class="modes" role="radiogroup" aria-label="What do you want to do?"><button type="button" role="radio" data-m="ask" aria-checked="true">Ask a question</button><button type="button" role="radio" data-m="find" aria-checked="false">Find words</button><button type="button" role="radio" data-m="sound" aria-checked="false">Find a sound</button></div>
           <div class="field"><input id="q" type="text" autocomplete="off" aria-label="Your question"><button type="button" id="mic" aria-label="Speak your question" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11h-2a5 5 0 0 1-10 0z"/></svg></button><button class="btn dark" id="go">Ask</button></div></form>
         <div id="out" class="out" aria-live="polite"></div>
+        <button class="btn dark" id="toEn" type="button" hidden>Translate into English</button><p class="note" id="toEnNote" role="status"></p>
       </div>
     </div>
   </div>

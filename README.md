@@ -106,7 +106,7 @@ Conformal p-values and FDR control are established statistics; the "absent elsew
 
 - The spoken language is recognised from the first stretches of speech, or set with `language`. Each one goes to the model that did best in a small test: Parakeet for English, Parakeet v3 for 24 other European languages, Nemotron 3.5 for Hindi, Whisper turbo for the rest.
 - Questions and passages of all languages share one vector space. On its own, the embedding model prefers passages in the language of the question over better ones in another. That preference is mostly one fixed offset per language, so it is measured on the Universal Declaration of Human Rights, which exists in every language, and removed before a passage is stored.
-- Answers come in the language of the question.
+- Answers come in the language of the question. Transcript lines can be translated into English one for one, so subtitles keep their times.
 - Sound descriptions in other languages are translated by the language model first. Without a key they are matched directly, which works less well: 58% of Hindi descriptions had a right first match, against 83% for English ones.
 
 ### Search
@@ -171,6 +171,7 @@ curl -N -X POST localhost:8000/ask-video -H "$J" -d '{"query": "What does the sp
 | POST | `/search-sound` | `query`, `video_id`, `top_k` | moments that contain the sound |
 | GET | `/videos/{id}/anomalies` | | flagged moments with label, p-value and q-value |
 | POST | `/ask-video` | as search, plus `stream` | answer with numbered sources |
+| POST | `/translate` | `lines` | the same lines in English, one for one |
 | GET | `/health`, `/stats` | | status and counts |
 
 The API has no login. It listens on this computer only; put a gateway with authentication in front before exposing it.
@@ -181,7 +182,7 @@ The API has no login. It listens on this computer only; put a gateway with authe
 
 All settings are environment variables or lines in `.env`; see [`.env.example`](.env.example).
 
-- **Language model:** any OpenAI-compatible server. Default: Groq, `openai/gpt-oss-20b`. Without a key, `/ask-video` returns the matching passages.
+- **Language model:** any OpenAI-compatible server. Default: Groq, `openai/gpt-oss-20b` for answers and the larger `openai/gpt-oss-120b` for English translation. Without a key, `/ask-video` returns the matching passages.
 - **Languages:** detected automatically. Send `"language": "pa"` if a recording is recognised wrongly. The speech model for a language downloads when it is first needed: 0.5 GB for European languages and Hindi, 0.6 GB for the others. Codes are in [`engine/lang.py`](engine/lang.py).
 - **Your own "normal":** the shipped calibration comes from read speech over room, street and machine noise. For music, comedy, calls or machines, make your own from an hour or more of ordinary recordings:
 
