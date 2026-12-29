@@ -1,5 +1,13 @@
 # Audio Anomaly Vector Engine
 
+Find the sound that doesn’t belong: a search engine for what is said and heard in a recording, which also points at the odd moment.
+
+**Live website: [audio-anomaly-engine.vercel.app](https://audio-anomaly-engine.vercel.app)**
+
+[Try the demo](https://audio-anomaly-engine.vercel.app/#demo) · [Ask real YouTube videos](https://audio-anomaly-engine.vercel.app/#tube) · [Phone version](https://audio-anomaly-engine-phone.vercel.app) · [Results](#results) · [How it works](#how-it-works) · [Run it yourself](#getting-started)
+
+<a href="https://audio-anomaly-engine.vercel.app"><img src="docs/website.webp" alt="The website on a computer and on a phone: “Find the sound that doesn’t belong”, above a field of bars with one red bar standing out"></a>
+
 Index a YouTube video or your own recording, then:
 
 - **search what was said**, by meaning and by exact words, and jump to the sentence;
@@ -8,15 +16,40 @@ Index a YouTube video or your own recording, then:
 - **ask questions** and get answers that cite the exact moment;
 - do all of this **in 53 languages**, and ask in one language about a recording in another.
 
-Everything except the final written answer runs locally on a CPU. No PyTorch, no GPU.
+Everything except written answers and English translation runs locally on a CPU. No PyTorch, no GPU.
 
 **Author:** Vaibhav Sharma (B.E. ECE, CS Minor, Thapar Institute of Engineering & Technology)
 
 ---
 
+## See it work
+
+<a href="https://audio-anomaly-engine.vercel.app/#demo"><img src="docs/demo.gif" width="800" alt="The demo playing a Hindi story: words appear as they are spoken with English subtitles, the sounds heard are named, and a rooster is flagged as the moment that does not belong"></a>
+
+A Hindi story from the website: the words as they are spoken, English subtitles, the sounds it hears, and the rooster that does not belong. On the right, a question in Hindi with its answer and the second it came from. [Play it with sound](https://audio-anomaly-engine.vercel.app/#demo).
+
+**One odd sound was hidden in each of these four recordings.** Red is what the engine flagged at its strictest setting. Real output, the same as on the website:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/odd-one-out-dark.svg">
+  <img src="docs/odd-one-out-light.svg" width="720" alt="Loudness of four recordings over 50 seconds with the flagged part in red. English: dog, 0:31 to 0:37. Hindi: rooster, 0:41 to 0:46. Spanish: chainsaw, 0:32 to 0:39. Japanese: sneeze, 0:37 to 0:41.">
+</picture>
+
+---
+
 ## Results
 
-Measured on 2 CPU cores (Intel Xeon 2.8 GHz). "Version 1" is this project before the rewrite.
+Measured on 2 CPU cores (Intel Xeon 2.8 GHz). "Version 1" is this project before the rewrite. The two passage charts use transcripts with 23% word errors.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/before-after-dark.svg">
+  <img src="docs/before-after-light.svg" width="720" alt="Version 1 against this version. Right passage ranked first: 39.0% to 71.4%. Right passage in the top 5: 65.3% to 87.8%. Wrong words in clean speech: 6.2% to 1.0%, in loud noise: 19.4% to 4.6%. Wait until a 10-minute file is searchable: 94 to 8 seconds. One search: 119 to 15 milliseconds.">
+</picture>
+
+The passage results use best mode, which takes 155 ms per search. Fast mode takes 15 ms and ranks the right passage first 65.1% of the time.
+
+<details>
+<summary>All numbers</summary>
 
 | | Version 1 | This version |
 |---|---|---|
@@ -30,7 +63,19 @@ Measured on 2 CPU cores (Intel Xeon 2.8 GHz). "Version 1" is this project before
 | Search over 48,000 passages, median | 119 ms | **15 ms** fast mode, 155 ms best mode |
 | Anomaly detection | none | see below |
 
-**Anomaly detection**, on 20 held-out recordings with 120 planted anomalies and one hour of clean audio:
+</details>
+
+### Anomaly detection
+
+On 20 held-out recordings with 120 planted anomalies, and one hour of clean audio. "10% limit" means that at most 10% false alarms were asked for.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/anomalies-dark.svg">
+  <img src="docs/anomalies-light.svg" width="720" alt="Planted anomalies found out of 120, and false alarms per clean hour. This engine with a 10% limit: 98 and 3. With a 5% limit: 88 and 1. Distance to neighbours: 10 and 5. Loudness threshold: 36 and 212.">
+</picture>
+
+<details>
+<summary>Sounds and faults separately</summary>
 
 | Method | Sounds found | Faults found | Flags that were right | False alarms per clean hour |
 |---|---|---|---|---|
@@ -39,9 +84,21 @@ Measured on 2 CPU cores (Intel Xeon 2.8 GHz). "Version 1" is this project before
 | Distance to neighbours, same audio model, 10% | 8 / 80 | 2 / 40 | 50% | 5 |
 | Loudness threshold | 8 / 80 | 28 / 40 | 13% | 212 |
 
+</details>
+
 Off-topic passages: 117 of 160 planted ones found, 91% of flagged passages right.
 
-**Languages.** How often the right passage is in the top 5, in a library where half the articles are in English:
+### Languages
+
+How often the right passage is in the top 5, in a library where half the articles are in English:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/languages-dark.svg">
+  <img src="docs/languages-light.svg" width="720" alt="Share of questions with the right passage in the top 5 for eleven languages. Same language: 94 to 99%. English question about a passage in the language: 74 to 96%. Question in the language about an English passage: 68 to 96%, and 47% for Chinese.">
+</picture>
+
+<details>
+<summary>The same as a table</summary>
 
 | Language | Question and passage in it | English question, passage in it | Question in it, English passage |
 |---|---|---|---|
@@ -57,12 +114,14 @@ Off-topic passages: 117 of 160 planted ones found, 91% of flagged passages right
 | Chinese | 99% | 88% | **47%** |
 | Greek | 95% | 74% | 68% |
 
+</details>
+
 English questions about the English half stayed at 99.5% or better. This is clean written text (XQuAD), so real transcripts will
 score lower. About 180 to 215 questions per cell: differences of a few points mean nothing.
 
-How to read these numbers:
+### How to read these numbers
 
-- "Fast mode" is `"rerank": false`. It ranks the right passage first 65.1% of the time.
+- "Fast mode" is `"rerank": false`; best mode is the default.
 - The anomalies were planted: real speech, real room noise and real sound events, mixed by script. Read speech from one person is easier than a noisy podcast. **Calibrate on your own audio before trusting the rate** (below).
 - The achieved false-alarm share was 11% when asked for 10%, and 3% when asked for 5%: close to the target, not exactly on it.
 - Settings were chosen on separate development recordings. The test set was scored twice: after the first look, the fault channel was simplified using development data only, which moved it from 92 to 98 of 120 found.
@@ -70,11 +129,19 @@ How to read these numbers:
 - Both speech models may have seen the VCTK voices used here during training. NVIDIA reports 5.91% average word errors for the same Parakeet model across eight public test sets.
 - Version 1's Whisper ran on the same ONNX runtime as everything else, not on PyTorch.
 
-Every table comes from a script in [`bench/`](bench).
+Every number comes from a script in [`bench/`](bench). [`docs/figures.py`](docs/figures.py) draws the charts.
 
 ---
 
 ## How it works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/how-it-works-dark.svg">
+  <img src="docs/how-it-works-light.svg" width="720" alt="A YouTube link or your own file becomes 16 kHz sound. Said finds the speech and writes down each word with its time. Heard scores 527 kinds of sound every second. Odd marks what is present here and absent in the rest of the same recording. All of it goes into one PostgreSQL database, which you can use to find words, find a sound, see what is odd, or ask anything.">
+</picture>
+
+<details>
+<summary>The same with every part and endpoint</summary>
 
 ```
 POST /process-youtube ─► FastAPI ─► Redis ─► Celery worker
@@ -92,6 +159,8 @@ POST /search-sound ── description ─► sound classes ─► moments
 POST /ask-video ───── search ─► LLM with numbered sources (streaming)
 GET  /videos/{id}/anomalies
 ```
+
+</details>
 
 ### The anomaly detector
 
@@ -229,14 +298,16 @@ From version 1: it kept no timestamps, so old videos must be indexed again. The 
 
 ## The website
 
-Live, without installing anything:
+| Address | What it shows |
+|---|---|
+| **https://audio-anomaly-engine.vercel.app** | The PC version on computers, the phone version on phones and tablets |
+| https://audio-anomaly-engine-phone.vercel.app | Always the phone version |
 
-- https://audio-anomaly-engine.vercel.app picks the design by device: PCs get the PC version, phones and tablets the phone version
-- https://audio-anomaly-engine-phone.vercel.app always shows the phone version
+No installation needed. Both replay recorded output of the app: four stories, and questions about four YouTube videos that play from
+YouTube. A new video needs the app on your computer; the page passes the link on to it.
 
-Both are deployed by Vercel from `web/` on every push to `main`. The second one has a build command in its Vercel settings that
-switches the page to the phone version. They replay recorded output: the four stories, and
-questions about four YouTube videos that play from YouTube. A new video needs the app on your computer; the page passes the link on to it.
+Vercel deploys both from `web/` on every push to `main`. The second one has a build command in its Vercel settings that switches the
+page to the phone version.
 
 `web/` is plain HTML, CSS and JavaScript without a build step, served by the app itself. There are two designs: PCs get the files in
 `web/`, phones and tablets the ones in `web/phone/`. Both share the text, the stories and the sounds. Add `#pc` or `#phone` to the address
